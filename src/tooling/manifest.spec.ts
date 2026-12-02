@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
@@ -756,7 +756,13 @@ test('builds both runtime modes with one bundler pass', { timeout: 120_000 }, as
   expect(source.httpPath).toBe(bundle.httpPath)
   expect(source.value).toBe(bundle.value)
   const firstHash = bundle.hash
+  const sourcePointer = join(root, '.sprindle', 'routes.ts')
+  const mtime = (file: string) => statSync(file, { bigint: true }).mtimeNs
+  const unchanged = [bundleTarget, sourceTarget, sourcePointer].map(mtime)
+  await compileRouteManifest(root, 'routes', '.sprindle/routes-source.mjs', false)
+  expect([bundleTarget, sourceTarget, sourcePointer].map(mtime)).toEqual(unchanged)
   ;({ bundle, source } = await compileBoth())
+  expect(mtime(bundleTarget)).toBe(unchanged[0])
   expect(bundle.hash).toBe(firstHash)
   expect(source.hash).toBe(firstHash)
   writeFileSync(join(root, 'helper.ts'), `export const value='one'`)

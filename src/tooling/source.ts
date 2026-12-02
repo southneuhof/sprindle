@@ -122,7 +122,7 @@ export async function withRouteGenerationLock<T>(projectRoot: string, operation:
 export async function stageRouteSource(projectRoot: string, model: RouteDirectory, sourceGraph?: RouteSourceGraph): Promise<StagedRouteSource> {
   const project = resolve(projectRoot)
   const outputRoot = resolve(project, '.sprindle', 'source')
-  const stageRoot = resolve(outputRoot, `.staging-${process.pid}-${randomUUID()}`)
+  const stageRoot = resolve(outputRoot, '.staging')
   const graph = sourceGraph ?? await routeSourceGraph(project, model)
   const entryFiles = [...new Set([...model.scopes, ...model.routes.map((route) => route.sourcePath)])].map((file) => resolve(file)).sort()
   const entrySet = new Set(entryFiles)
@@ -218,6 +218,7 @@ export async function stageRouteSource(projectRoot: string, model: RouteDirector
   }
   updateVersion()
   try {
+    await rm(stageRoot, { recursive: true, force: true })
     await mkdir(stageRoot, { recursive: true })
     for (const [file, source] of copiedFiles) {
       await mkdir(dirname(file), { recursive: true })
