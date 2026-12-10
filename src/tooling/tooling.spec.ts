@@ -98,7 +98,7 @@ test('published build command writes a loadable static artifact', async () => {
   expect(await manifest.default[0].handlers.GET()).toEqual({ ok: true })
 }, 120_000)
 
-test('separate builds publish immutable source versions while a reader stays active', async () => {
+test('concurrent builds prune old snapshots after publishing the new source pointer', async () => {
   const { root } = fixture()
   mkdirSync(join(root, 'routes', 'health'))
   const route = join(root, 'routes', 'health', '+server.ts')
@@ -124,7 +124,7 @@ test('separate builds publish immutable source versions while a reader stays act
   expect(sourceFailures).toEqual([])
   const nextSourceVersion = (readFileSync(sourcePointer, 'utf8').match(/\.\/source\/([a-f0-9]{64})\//) ?? [])[1]
   expect(nextSourceVersion).not.toBe(sourceVersion)
-  expect(existsSync(join(root, '.sprindle', 'source', sourceVersion!, 'routes.ts'))).toBe(true)
+  expect(readdirSync(join(root, '.sprindle', 'source'))).toEqual([nextSourceVersion])
   const runtimeBefore = readFileSync(join(root, '.sprindle', 'routes.mjs'), 'utf8')
   const sourceBefore = readFileSync(sourcePointer, 'utf8')
   writeFileSync(route, 'export const GET = (')
@@ -132,6 +132,7 @@ test('separate builds publish immutable source versions while a reader stays act
   expect(failed.code).toBe(1)
   expect(readFileSync(join(root, '.sprindle', 'routes.mjs'), 'utf8')).toBe(runtimeBefore)
   expect(readFileSync(sourcePointer, 'utf8')).toBe(sourceBefore)
+  expect(readdirSync(join(root, '.sprindle', 'source'))).toEqual([nextSourceVersion])
 }, 120_000)
 
 test('installed package records route selections and supports semantic checks', async () => {

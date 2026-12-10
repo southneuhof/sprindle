@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { fork } from 'node:child_process'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
@@ -185,7 +185,6 @@ async function compileRouteManifestLocked(projectRoot: string, routesDirectory: 
   const portablePath = (file: string) => relative(projectRoot, file).replaceAll(sep, '/')
   const portable = model.routes.map((route) => ({ ...route, sourcePath: portablePath(route.sourcePath), scopes: route.scopes.map(portablePath) }))
   await mkdir(dirname(target), { recursive: true })
-  const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`
   const placeholder = '0'.repeat(64)
   const sourceGraph = await routeSourceGraph(project, model, bundle ? 'bundle' : 'source')
   const generated = await stageRouteSource(project, model, sourceGraph)
@@ -199,10 +198,8 @@ async function compileRouteManifestLocked(projectRoot: string, routesDirectory: 
     dependencyInputs.set(project, runtimeInputs)
     onDependencyInputs?.(runtimeInputs)
     rejectStaticCycles(project, sourceGraph.staticGraph)
-    const runtimeFile = bundle ? target : resolve(generated.directory, 'routes.mjs')
-    const buildOutput = bundle ? temporary : runtimeFile
-    const buildOutputDirectory = existingRealPath(dirname(buildOutput))
-    const analysis = await build({ absWorkingDir: project, entryPoints: [generated.entryFile], outfile: buildOutputDirectory ? resolve(buildOutputDirectory, basename(buildOutput)) : buildOutput, write: false, bundle: true, packages: 'external', platform: 'node', format: 'esm', target: 'node22', metafile: true, sourcemap: 'inline', plugins: bundle ? [] : [generatedRuntimePlugin(sourceGraph, generated, runtimeFile)] })
+    const runtimeFile = resolve(existingRealPath(dirname(target)) ?? dirname(target), basename(target))
+    const analysis = await build({ absWorkingDir: project, entryPoints: [generated.entryFile], outfile: runtimeFile, write: false, bundle: true, packages: 'external', platform: 'node', format: 'esm', target: 'node22', metafile: true, sourcemap: 'inline', plugins: bundle ? [] : [generatedRuntimePlugin(sourceGraph, generated, runtimeFile)] })
     const realPath = (file: string) => existingRealPath(file) ?? file
     const graphOwners = new Set([...graph.keys()].map(realPath))
     const runtimeOwners = new Set([...sourceGraph.runtimeInputs].map(realPath))
@@ -216,7 +213,7 @@ async function compileRouteManifestLocked(projectRoot: string, routesDirectory: 
     }
     if (analysis.outputFiles?.length !== 1 || !analysis.outputFiles[0]) throw new Error('Sprindle runtime build: expected one output file')
     {
-      const { externalEdges, externalContexts } = bundleRuntimeSelections(project, bundle ? target : runtimeFile, generated, sourceGraph, analysis, !bundle)
+      const { externalEdges, externalContexts } = bundleRuntimeSelections(project, runtimeFile, generated, sourceGraph, analysis, !bundle)
       const externalTargets = await resolveRuntimeEdges(project, externalEdges, sourceGraph.runtimeMode, externalContexts, signal)
       externalEdges.forEach((edge, index) => {
         const target = externalTargets.get(index)
@@ -238,8 +235,6 @@ async function compileRouteManifestLocked(projectRoot: string, routesDirectory: 
     onDependencyInputs?.(finalInputs)
     const hash = createHash('sha256').update(JSON.stringify([portable, runtimeInputs.map((file) => relative(project, file).replaceAll(sep, '/')), runtimeInputs.map((file) => inputContents.get(file))])).digest('hex')
     const runtime = finalizeBundle(analysis.outputFiles[0].text, provisionalSource, placeholder, hash)
-    if (bundle) await writeFile(temporary, runtime)
-    else await generated.addGeneratedFile('routes.mjs', runtime)
     const receipt = createRouteResolutionReceipt({
       producerRoot: project,
       producerConfig: resolve(project, 'tsconfig.json'),
@@ -260,9 +255,8 @@ async function compileRouteManifestLocked(projectRoot: string, routesDirectory: 
     const sourcePointer = resolve(project, '.sprindle', 'routes.ts')
     const previousPointer = existsSync(sourcePointer) ? readFileSync(sourcePointer, 'utf8') : undefined
     const previousRuntime = existsSync(target) ? readFileSync(target, 'utf8') : undefined
-    const runtimeSource = bundle ? runtime : sourceRuntimePointer(target, resolve(generated.versionDirectory, 'routes.mjs'), hash)
     assertActive()
-    await atomicWriteIfChanged(target, runtimeSource)
+    await atomicWriteIfChanged(target, runtime)
     try {
       await atomicWriteIfChanged(sourcePointer, generated.pointerSource(hash))
       assertActive()
@@ -274,6 +268,7 @@ async function compileRouteManifestLocked(projectRoot: string, routesDirectory: 
       throw error
     }
     published = true
+    await generated.prune()
     const obsoleteContracts = new Set([
       ...(target.endsWith('.mjs') ? [target.slice(0, -4) + '.d.ts', target.slice(0, -4) + '.declarations.json'] : []),
       resolve(project, '.sprindle', 'routes.d.ts'),
@@ -281,16 +276,9 @@ async function compileRouteManifestLocked(projectRoot: string, routesDirectory: 
     ])
     for (const file of obsoleteContracts) if (file !== target && file !== sourcePointer) await rm(file, { force: true })
   } finally {
-    await rm(temporary, { force: true })
     if (!published) await generated.cleanup()
   }
   return target
-}
-
-function sourceRuntimePointer(output: string, runtime: string, hash: string) {
-  let specifier = relative(dirname(output), runtime).replaceAll(sep, '/')
-  if (!specifier.startsWith('../') && !specifier.startsWith('./')) specifier = `./${specifier}`
-  return `export { default, manifest } from ${JSON.stringify(specifier)}\nexport const hash=${JSON.stringify(hash)}\n`
 }
 
 function replaceExportedHash(code: string, placeholder: string, hash: string): string {

@@ -260,7 +260,9 @@ test('a timed out generation stops before a later route edit publishes', { timeo
     mkdirSync(nested, { recursive: true })
     writeFileSync(join(nested, '+server.ts'), `export const GET=()=>'/create'`)
     rmSync(route)
+    expect(initial.default.map((entry: { handlers: { GET: () => string } }) => entry.handlers.GET())).toContain('/reports')
     await waitForAsync(async () => {
+      if (readFileSync(target, 'utf8') === previousRuntime) return false
       const generated = await import(`${pathToFileURL(target).href}?recovered=${Date.now()}`)
       return generated.default.some((entry: { httpPath: string }) => entry.httpPath === '/public/reports/create')
     }, 'a later route edit to publish /public/reports/create', 15_000, output)

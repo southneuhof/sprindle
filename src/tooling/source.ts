@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Plugin } from 'esbuild'
@@ -24,7 +24,6 @@ type ParsedModule = { program: { body: unknown[] }; comments?: { value: string; 
 type RouteSourceGraph = Awaited<ReturnType<typeof routeSourceGraph>>
 type StagedRouteSource = {
   directory: string
-  readonly versionDirectory: string
   entryFile: string
   manifestSource(hash?: string): string
   pointerSource(hash: string): string
@@ -34,6 +33,7 @@ type StagedRouteSource = {
   runtimeImportSpecifiers: Map<RouteImportRecord, string>
   addGeneratedFile(file: string, contents: string): Promise<void>
   publish(): Promise<void>
+  prune(): Promise<void>
   cleanup(): Promise<void>
 }
 
@@ -238,7 +238,6 @@ export async function stageRouteSource(projectRoot: string, model: RouteDirector
     origins,
     runtimeSources,
     runtimeImportSpecifiers,
-    get versionDirectory() { return versionDirectory },
     async addGeneratedFile(file, contents) {
       const target = resolve(stageRoot, file)
       await mkdir(dirname(target), { recursive: true })
@@ -253,6 +252,12 @@ export async function stageRouteSource(projectRoot: string, model: RouteDirector
         if (!same) throw new Error(`Immutable Sprindle source version is damaged: ${versionDirectory}`)
         await rm(stageRoot, { recursive: true, force: true })
       } else await rename(stageRoot, versionDirectory)
+    },
+    async prune() {
+      const entries = await readdir(outputRoot, { withFileTypes: true })
+      await Promise.all(entries
+        .filter((entry) => entry.isDirectory() && entry.name !== version && /^[a-f0-9]{64}$/.test(entry.name))
+        .map((entry) => rm(resolve(outputRoot, entry.name), { recursive: true, force: true })))
     },
     async cleanup() { await rm(stageRoot, { recursive: true, force: true }) },
   }
