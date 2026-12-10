@@ -305,7 +305,7 @@ const membershipDomainSchema = defineDomainSchema([
 const ownerRow = (id: string, name = 'Owner') => ({ id, name, children: [] })
 
 /** Mock db that records the relational-query configs and the count query it was asked to run. */
-function createQueryDb(rows: Record<string, unknown>[]) {
+function createQueryDb(rows: Record<string, unknown>[], total = rows.length) {
   const calls: { findMany: unknown[]; findFirst: unknown[]; countWhere: unknown[] } = { findMany: [], findFirst: [], countWhere: [] }
 
   const builder = (fields: unknown) => {
@@ -317,7 +317,7 @@ function createQueryDb(rows: Record<string, unknown>[]) {
       orderBy: () => chain,
       limit: () => chain,
       offset: () => chain,
-      then: (resolve: (value: unknown[]) => void) => resolve(fields ? [{ value: rows.length }] : rows),
+      then: (resolve: (value: unknown[]) => void) => resolve(fields ? [{ value: total }] : rows),
     }
     return chain
   }
@@ -356,7 +356,7 @@ function createQueryDb(rows: Record<string, unknown>[]) {
 
 describe('createDrizzleSource list queries', () => {
   it('applies pagination, sorting, filters and search, and counts with the same predicate', async () => {
-    const { db, calls } = createQueryDb([ownerRow('owner-1')])
+    const { db, calls } = createQueryDb([], 1)
     const source = createDrizzleSource({ db, table: owners, domainSchema: ownerDomainSchema, entity: owner, schemas: owner.schemas })
 
     const result = await source.list({
@@ -364,7 +364,7 @@ describe('createDrizzleSource list queries', () => {
       context: undefined as never,
     })
 
-    expect(result).toEqual({ data: [{ id: 'owner-1', name: 'Owner', children: [] }], total: 1 })
+    expect(result).toEqual({ data: [], total: 1 })
     expect(calls.findMany).toHaveLength(1)
     const findManyConfig = calls.findMany[0] as { orderBy?: unknown }
     expect(findManyConfig.orderBy).toBeTypeOf('function')
@@ -378,6 +378,17 @@ describe('createDrizzleSource list queries', () => {
       with: { children: true },
     })
     expect(calls.countWhere).toHaveLength(1)
+  })
+
+  it('returns the total of a partial later page without counting', async () => {
+    const lastRow = ownerRow('owner-6')
+    const { db, calls } = createQueryDb([lastRow], 6)
+    const source = createDrizzleSource({ db, table: owners, domainSchema: ownerDomainSchema, entity: owner, schemas: owner.schemas })
+
+    const result = await source.list({ query: { page: 2, limit: 5, search: 'own' }, context: undefined as never })
+
+    expect(result).toEqual({ data: [lastRow], total: 6 })
+    expect(calls.countWhere).toHaveLength(0)
   })
 
   it('appends primary-key tie-break terms after the client sort', async () => {
@@ -432,7 +443,7 @@ describe('createDrizzleSource list queries', () => {
     const source = createDrizzleSource({ db, table: owners, domainSchema: ownerDomainSchema, entity: owner, schemas: owner.schemas })
     const scope = sql`${owners.name} <> 'hidden'`
 
-    await source.list({ query: { id: 'owner-1' }, where: scope, context: undefined as never })
+    await source.list({ query: { id: 'owner-1', limit: 1 }, where: scope, context: undefined as never })
 
     expect(calls.findMany[0]).toMatchObject({ where: { AND: [{ id: 'owner-1' }, { RAW: scope }] }, with: { children: true } })
     expect(calls.countWhere).toHaveLength(1)
@@ -444,7 +455,7 @@ describe('createDrizzleSource list queries', () => {
     const source = createDrizzleSource({ db, table: owners, domainSchema: ownerDomainSchema, entity: owner, schemas: owner.schemas })
     const scope = sql`${owners.name} <> 'hidden'`
 
-    await source.list({ query: {}, where: scope, context: undefined as never })
+    await source.list({ query: { limit: 1 }, where: scope, context: undefined as never })
 
     expect(calls.findMany[0]).toMatchObject({ where: { RAW: scope } })
     expect(calls.countWhere).toHaveLength(1)

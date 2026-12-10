@@ -52,7 +52,7 @@ const domainSchema = defineDomainSchema([
   defineDomainPart({ tables: { reports, reportLinks }, entities: [report, link], relations: [relations] }),
 ])
 
-const rows = [{ id: 'report-1', name: 'Alpha', note: null, createdAt: '2026-01-01', links: [] }]
+const rows = [{ id: 'report-1', name: 'Alpha', note: 'Alpha note', createdAt: '2026-01-01', links: [] }]
 const sqlText = (condition: unknown) => new PgDialect().sqlToQuery(condition as never).sql
 
 function createRecordingDb({ relational = true }: { relational?: boolean } = {}) {
@@ -137,7 +137,7 @@ describe('createDrizzleSource read contract', () => {
     const { db, calls } = createRecordingDb()
     const source = buildSource(db, { searchColumns: ['note'] })
 
-    await source.list({ query: { search: 'alpha' }, context: undefined as never })
+    await source.list({ query: { search: 'alpha', limit: 1 }, context: undefined as never })
     expect(calls.findMany[0]).toMatchObject({ where: { OR: [{ note: { ilike: '%alpha%' } }] } })
     expect(sqlText(calls.countWhere[0])).toContain('"note"')
     expect(sqlText(calls.countWhere[0])).not.toContain('"name"')
@@ -155,7 +155,7 @@ describe('createDrizzleSource read contract', () => {
     await expect(source.list({ query: { month: '2026-01', bogus: 'x' }, context: undefined as never })).rejects.toThrow('Unknown query parameter "bogus".')
 
     await source.list({
-      query: { month: '2026-01', id: 'report-1' },
+      query: { month: '2026-01', id: 'report-1', limit: 1 },
       where: (table: typeof reports) => sql`${table.name} <> 'hidden'`,
       context: undefined as never,
     })

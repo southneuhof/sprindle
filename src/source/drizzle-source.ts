@@ -185,18 +185,19 @@ export function createDrizzleSource<TRecord, TCreate, TUpdate>({
       // to the relational query as a RAW filter, so Drizzle binds it to the
       // aliased row.
       const where = and(plan.where as never, evaluateScope(scopeWhere, planTable) as never)
-      const total = await countRows(where, planTable)
-
-      if (relational) {
-        const objectWhere = withRelationalScope(plan.objectWhere, scopeWhere)
-        const rows = await relational.findMany({ where: objectWhere, orderBy: plan.relationalOrderBy, limit: plan.limit, offset: plan.offset, with: withRelations })
-        return { data: rows.map((row) => schemas.select.parse(row)), total }
-      }
-
-      let builder = selectRows()
-      if (where) builder = builder.where(where)
-      if (plan.orderByColumns) builder = builder.orderBy(...plan.orderByColumns)
-      const rows = await builder.limit(plan.limit).offset(plan.offset)
+      const { limit, offset } = plan
+      const rows = relational
+        ? await relational.findMany({
+          where: withRelationalScope(plan.objectWhere, scopeWhere),
+          orderBy: plan.relationalOrderBy,
+          limit,
+          offset,
+          with: withRelations,
+        })
+        : await selectRows().where(where).orderBy(...plan.orderByColumns).limit(limit).offset(offset)
+      const total = rows.length < limit && (offset === 0 || rows.length > 0)
+        ? offset + rows.length
+        : await countRows(where, planTable)
       return { data: rows.map((row) => schemas.select.parse(row)), total }
     },
     async detail({ id, where: scopeWhere }) {
