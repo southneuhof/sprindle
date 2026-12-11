@@ -4,18 +4,19 @@ import { z } from 'zod'
 import { defineEntity } from '../entity.js'
 import { compileManifest, installSprindle, requestContext, sprindleNotFound, sprindleOnError } from '../hono.js'
 import type { FileRouteManifest, SprindleInstallOptions } from '../hono.js'
-import { authenticated, create, defineRoute, defineScope, deleteRoute, detail, forScope, list, update } from '../routes.js'
+import { authenticated, create, defineRoute, defineScope, deleteRoute, detail, forScope, list, listQuery, update } from '../routes.js'
 import type { ResourceOperations, ScopeView } from '../routes.js'
 
 const name = z.object({ name: z.string() })
 const row = name.extend({ id: z.string() })
 const entity = defineEntity('widgets', { table: {}, schemas: { create: name, update: name.partial(), select: row } })
 const widget = { id: 'w1', name: 'Widget' }
+const storedWidget = { ...widget, privateColumn: 'secret' }
 const source: ResourceOperations = {
-  async list() { return { data: [widget], total: 12 } },
-  async detail({ id }) { return id === widget.id ? widget : null },
-  async create({ input, values }) { return { id: 'w2', ...input, ...values } },
-  async update({ id, input, values }) { return id === widget.id ? { ...widget, ...input, ...values } : null },
+  async list() { return { data: [storedWidget], total: 12 } },
+  async detail({ id }) { return id === widget.id ? storedWidget : null },
+  async create({ input, values }) { return { id: 'w2', privateColumn: 'secret', ...input, ...values } },
+  async update({ id, input, values }) { return id === widget.id ? { ...storedWidget, ...input, ...values } : null },
   async delete({ id }) { return id === widget.id },
 }
 const resource = defineScope({ entity, source })
@@ -85,10 +86,14 @@ test('parses and composes write state before action, then runs after hooks from 
   const events: string[] = []
   const tracked = defineEntity('tracked', {
     table: {},
-    schemas: { ...entity.schemas, update: name.transform(({ name }) => {
-      events.push('parse')
-      return { name: name.toUpperCase() }
-    }) },
+    schemas: {
+      ...entity.schemas,
+      update: name.transform(({ name }) => {
+        events.push('parse')
+        return { name: name.toUpperCase() }
+      }),
+      select: z.object({ id: z.string(), input: name, values: z.record(z.string(), z.unknown()), where: z.array(z.string()) }),
+    },
   })
   const parent = defineScope({
     entity: tracked,
@@ -147,9 +152,11 @@ test('returns canonical CRUD envelopes and supports custom lookup and run', asyn
     endpoint('/widgets/:widgetId', {
       GET: detail({ param: 'widgetId' }), PATCH: update({ param: 'widgetId' }), DELETE: deleteRoute({ param: 'widgetId' }),
     }, [resource]),
-    endpoint('/custom', { GET: list({ run: () => ({ data: [{ name: 'Custom' }], total: 1 }) }) }, [defineScope({ entity })]),
+    endpoint('/custom', {
+      GET: list({ run: () => ({ data: [{ id: 'w3', name: 'Custom' }], total: 1, context: { group: 'east' } }) }),
+    }, [defineScope({ entity: defineEntity('readonly', { table: {}, schemas: { select: row } }) })]),
   ])
-  await response(app.request('/widgets?page=2&limit=1'), 200, { data: [widget], page: 2, limit: 1, total: 12 })
+  await response(app.request('/widgets?page=2&pageSize=1'), 200, { data: [widget], meta: { page: 2, pageSize: 1, total: 12 } })
   await response(app.request('/widgets/w1'), 200, { data: widget })
   await response(app.request('/widgets', json('POST')), 201, { data: { id: 'w2', name: 'New' } })
   await response(app.request('/widgets/w1', json('PATCH')), 200, { data: { id: 'w1', name: 'New' } })
@@ -157,11 +164,11 @@ test('returns canonical CRUD envelopes and supports custom lookup and run', asyn
   for (const init of [{ method: 'GET' }, json('PATCH'), { method: 'DELETE' }]) {
     await response(app.request('/widgets/missing', init), 404, { error: 'not_found' })
   }
-  await response(app.request('/custom'), 200, { data: [{ name: 'Custom' }], page: 1, limit: 10, total: 1 })
+  await response(app.request('/custom'), 200, { data: [{ id: 'w3', name: 'Custom' }], meta: { page: 1, pageSize: 10, total: 1 }, context: { group: 'east' } })
 })
 
 test('enriches with the declaring scope before applying route enrichment', async () => {
-  const select = row.extend({ label: z.string() })
+  const select = row.extend({ label: z.string().transform((label) => ({ text: label })) })
   const parent = defineScope({
     entity, source, context: () => ({ region: 'north' }), identity: () => 'parent',
     enrich: { schema: select, async run(record, { context, identity }) {
@@ -177,7 +184,7 @@ test('enriches with the declaring scope before applying route enrichment', async
     },
   })
   const app = install([endpoint('/widgets/:id', { GET }, [parent, child])])
-  await response(app.request('/widgets/w1'), 200, { data: { ...widget, label: 'north/parent/south/child' } })
+  await response(app.request('/widgets/w1'), 200, { data: { ...widget, label: { text: 'north/parent/south/child' } } })
 })
 
 test('classifies invalid request data as 400 and rejected enrichment output as 500', async () => {
@@ -187,6 +194,11 @@ test('classifies invalid request data as 400 and rejected enrichment output as 5
     endpoint('/custom', { POST: defineRoute({
       input: name, query: z.object({ mode: z.literal('on') }), action: ({ input, query }) => ({ ...input, ...query }),
     }) }),
+    endpoint('/nested', { POST: defineRoute({
+      input: z.object({ items: z.array(name) }),
+      action: ({ input }) => input,
+    }) }),
+    endpoint('/invalid-plain/:id', { GET: detail({ run: () => ({ name: 'Missing ID' }) }) }, [defineScope({ entity })]),
     endpoint('/invalid/:id', { GET: detail() }, [defineScope({
       entity, source, enrich: { schema: row.extend({ name: z.string().min(20) }), run: (record) => record },
     })]),
@@ -197,10 +209,59 @@ test('classifies invalid request data as 400 and rejected enrichment output as 5
   for (const [path, body, field] of [['/custom?mode=on', '{}', 'name'], ['/custom?mode=off', '{"name":"New"}', 'mode']]) {
     const result = await app.request(path, json('POST', body))
     expect(result.status).toBe(400)
-    expect(await result.json()).toMatchObject({ error: 'validation_error', issues: [{ field }] })
+    expect(await result.json()).toMatchObject({ error: 'validation_error', issues: [{ path: [field], message: expect.any(String) }] })
   }
   await response(app.request('/custom?mode=on', json('POST')), 200, { name: 'New', mode: 'on' })
+  const nested = await app.request('/nested', json('POST', '{"items":[{"name":1}]}'))
+  expect(nested.status).toBe(400)
+  expect(await nested.json()).toMatchObject({ error: 'validation_error', issues: [
+    { path: ['items', 0, 'name'], message: expect.any(String), code: 'invalid_type' },
+  ] })
   await response(app.request('/invalid/w1'), 500, { error: 'internal_error' })
+  await response(app.request('/invalid-plain/w1'), 500, { error: 'internal_error' })
+})
+
+test('validates inherited filters with both list policy and route schema options', async () => {
+  const query = listQuery({ minimum: z.coerce.number().min(2) }).refine(({ minimum }) => minimum !== 3, { path: ['minimum'] })
+  const scope = defineScope({ entity, read: { query } })
+  const app = install([
+    endpoint('/policy', {
+      GET: list({
+        query: { defaultSort: 'name', defaultOrder: 'desc', enumFilters: { region: ['eu'] } },
+        run: ({ state }) => ({ data: [widget], total: 1, context: state.query }),
+      }),
+    }, [scope]),
+    endpoint('/schema', {
+      GET: list({
+        query: listQuery({ region: z.literal('eu') }).strict(),
+        run: ({ state }) => ({ data: [widget], total: 1, context: state.query }),
+      }),
+    }, [scope]),
+  ])
+
+  for (const [path, order] of [['policy', 'desc'], ['schema', 'asc']]) {
+    const valid = await app.request(`/${path}?minimum=2&region=eu`)
+    expect(valid.status).toBe(200)
+    expect(await valid.json()).toMatchObject({ context: { minimum: 2, region: 'eu', order } })
+    const invalid = await app.request(`/${path}?minimum=3&region=eu`)
+    expect(invalid.status).toBe(400)
+    expect(await invalid.json()).toMatchObject({ issues: [{ path: ['minimum'] }] })
+    expect((await app.request(`/${path}?minimum=2&region=unknown`)).status).toBe(400)
+  }
+})
+
+test('uses the declared status and validates custom path input', async () => {
+  const app = install([endpoint('/report/:id', {
+    POST: defineRoute({
+      params: z.object({ id: z.string().regex(/^r-/) }),
+      response: { status: 201, schema: z.object({ data: z.string() }) },
+      action: ({ params }) => ({ data: params.id }),
+    }),
+  })])
+  await response(app.request('/report/r-1', { method: 'POST' }), 201, { data: 'r-1' })
+  const invalid = await app.request('/report/1', { method: 'POST' })
+  expect(invalid.status).toBe(400)
+  expect(await invalid.json()).toMatchObject({ issues: [{ path: ['id'] }] })
 })
 
 test('dispatches by static segment precedence and handles explicit HEAD, OPTIONS, 405 and 404', async () => {

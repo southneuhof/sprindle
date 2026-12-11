@@ -3,6 +3,7 @@ import type { Stats } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { watch } from 'chokidar'
+import type { OpenApiDocument } from './openapi.js'
 import { compareRoutePaths, isPathParameter, isStaticSegment } from './routes.js'
 
 interface RouteDirectory {
@@ -103,6 +104,10 @@ async function writeChanged(path: string, content: string) {
     await optional(() => unlink(temp))
     throw error
   }
+}
+
+export function writeOpenApiFile(filePath: string, document: OpenApiDocument) {
+  return writeChanged(filePath, `${JSON.stringify(document, null, 2)}\n`)
 }
 
 async function removeStaleTypes(dir: string, expected: ReadonlySet<string>) {

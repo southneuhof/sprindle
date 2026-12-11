@@ -88,7 +88,7 @@ test('generates a manifest and route declarations that compile with rootDirs', a
     expectTypeOf<Contract['path']>().toEqualTypeOf<'/widgets/:widgetId'>()
     type ListOutput = NonNullable<Get['output']>
     expectTypeOf<ListOutput['data']>().toEqualTypeOf<{ name: string }[]>()
-    expectTypeOf<ListOutput['page' | 'limit' | 'total']>().toEqualTypeOf<number>()
+    expectTypeOf<ListOutput['meta']>().toEqualTypeOf<{ page: number; pageSize: number; total: number }>()
     expectTypeOf<NonNullable<Post['input']>>().toEqualTypeOf<{ json: { value: number } }>()
     expectTypeOf<NonNullable<Post['output']>>().toEqualTypeOf<{ key: string; userId: number; value: number }>()
     expectTypeOf<ServerMetadata>().toEqualTypeOf<{ enabled: boolean }>()

@@ -4,11 +4,11 @@
 
 Export each HTTP method from `+server.ts`. A directory such as `items/[id]` produces `/items/:id`. A directory in parentheses groups routes and adds no URL segment. At the same path position, a static segment takes priority over a parameter.
 
-Use `defineRoute({ input, query, action })` for a custom route. Sprindle parses the JSON body with `input` and the query string with `query` when you supply these Zod schemas. Return a Hono response or a JSON value from `action`.
+Use `defineRoute({ input, query, params, action })` for a custom route. Sprindle uses the supplied Zod schemas to parse the JSON body, query string, and path parameters. Return a Hono response or a JSON value from `action`.
 
 | Resource constructor | HTTP method | Success response |
 |---|---|---|
-| `list()` | GET | 200 with `{ data, page, limit, total }` |
+| `list()` | GET | 200 with `{ data, meta: { page, pageSize, total } }` |
 | `detail()` | GET | 200 with `{ data }` |
 | `create()` | POST | 201 with `{ data }` |
 | `update()` | PATCH | 200 with `{ data }` |
@@ -22,7 +22,7 @@ Export `defineScope({ ... })` as the default export from `+scope.ts`. Routes inh
 
 Use `forScope<ParentScope>()` in `+scope.ts` and `forScope<Scope>()` in `+server.ts`. Import both types from the generated `./$types` module.
 
-Import `defineEntity` from `@southneuhof/sprindle/entity`. Call `defineEntity(name, { table, schemas })` with Zod schemas for `create`, `update`, and `select`. Provide resource operations with an installation adapter, a scope's `source`, or the route's `run` callback. Set `enrich: { schema, run }` on a scope to map each stored record to a public record and validate it with `schema`. Use the route's `enrich` callback for more changes to the public record or list.
+Import `defineEntity` from `@southneuhof/sprindle/entity`. Call `defineEntity(name, { table, schemas })` with a Zod schema for `select`. Supply a `create` or `update` schema when the entity has that write route. Provide resource operations with an installation adapter, a scope's `source`, or the route's `run` callback. Set `enrich: { schema, run }` on a scope to map each stored record to a public record. Use the route's `enrich` callback for more changes to the record or list. Sprindle parses each final record with the public schema from the scope or with the entity's `select` schema. A record that fails parsing gives HTTP 500.
 
 ## Request order
 
@@ -34,6 +34,14 @@ Import `defineEntity` from `@southneuhof/sprindle/entity`. Call `defineEntity(na
 
 ## List queries
 
-The standard query accepts `page`, `limit`, `search`, `sort`, and `order`. The default page is 1. The default limit is 10 and the maximum is 200. The default order is ascending. Sprindle removes empty query values before it parses the query.
+The standard query accepts `page`, `pageSize`, `search`, `sort`, and `order`. The default page is 1. The default page size is 10 and the maximum is 200. The default order is ascending. A list operation can also return `context` for the response.
 
 Use `listQuery({ status: z.enum(['open', 'closed']).optional() })` to declare a filter. The list query policy accepts `defaultSort`, `defaultOrder`, and `enumFilters`. The PostgreSQL adapter accepts filters named after table fields. Use the scope's `read.query` and `read.listWhere` for filters that need a custom predicate.
+
+Route filters and list policies extend validation from the scope's `read.query`.
+
+## Errors and OpenAPI
+
+Use `new HttpError(status, code, { message, issues, details })` for HTTP errors. Sprindle sends the code as `error` in the JSON response. The optional `issues` array contains `{ path, message, code? }` objects. A path preserves field names and numeric array indexes.
+
+Use `compileOpenApi(manifest, info)` to compile OpenAPI 3.1. Declare a custom success schema with `response: schema` or `response: { status, schema }`. For a JSON value returned by an action, Sprindle sends the declared status. Use `errors` to map status codes to schemas. Set `meta.permission` to publish `x-permission`, and use `meta.operationId` and `meta.summary` to describe the operation.

@@ -1,11 +1,11 @@
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
-import type { z } from 'zod'
+import { z } from 'zod'
 import { isEntity, type Entity } from './entity.js'
 import { HttpError, isHttpError, isZodError, notFound, toErrorEnvelope, validationError, zodErrorIssues } from './errors.js'
 import {
   compareRoutePaths, httpMethods, isPathParameter, isRouteDefinition, isScopeDefinition, isStaticSegment,
-  normalizeListQuery, resolveListSchema, runAfter, runAuthorize, runBefore, runError, runValidate,
+  resolveListQuery, resolveResponse, runAfter, runAuthorize, runBefore, runError, runValidate,
 } from './routes.js'
 import type {
   CreateState, DataWriteHook, DetailState, HttpMethod, ListState, RequestArgs, ResourceAdapter, ResourceOperations,
@@ -104,6 +104,9 @@ export function compileManifest(manifest: FileRouteManifest) {
       if (route.kind !== 'route') {
         if (resourceMethods[route.kind] !== method) throw new Error(`${sourcePath}: ${route.kind} cannot be exported as ${method}.`)
         if (!resource) throw new Error(`${sourcePath}: ${route.kind} needs an entity scope.`)
+        if ((route.kind === 'create' || route.kind === 'update') && !resource.entity.schemas[route.kind]) {
+          throw new Error(`${sourcePath}: ${route.kind} needs a write schema for "${resource.entity.name}".`)
+        }
       }
       let param: string | undefined
       if (route.kind === 'detail' || route.kind === 'update' || route.kind === 'delete') {
@@ -228,7 +231,9 @@ function requestHandler(
 ) {
   const { route, resource } = endpoint
   const source = resource && operations.get(resource.adapterScope)
-  const querySchema = route.kind === 'list' ? resolveListSchema(route.config.query, resource?.read?.query) : undefined
+  const listQuery = route.kind === 'list' ? resolveListQuery(route.config.query, resource?.read?.query) : undefined
+  const listFields = new Set(listQuery?.schemas.flatMap((schema) => schema instanceof z.ZodObject ? Object.keys(schema.shape) : []))
+  const { status } = resolveResponse(route)
 
   return async (c: Context) => {
     const params: BaseArgs['params'] = Object.create(null)
@@ -242,7 +247,7 @@ function requestHandler(
       if (options.pipeline) entered.push({ pipeline: options.pipeline, args })
       for (const parameter of parameters) {
         const value = c.req.param(parameter)
-        if (!value) throw validationError([{ field: parameter, message: 'Required path parameter.' }])
+        if (!value) throw validationError([{ path: [parameter], message: 'Required path parameter.' }])
         params[parameter] = value
       }
       if (options.pipeline) {
@@ -268,15 +273,37 @@ function requestHandler(
 
       if (route.kind === 'route') {
         const { config } = route
+        if (config.params) Object.assign(params, await parseInput(config.params, params))
         if (config.input) parsed.input = await parseInput(config.input, await jsonBody(c))
         if (config.query) parsed.query = await parseInput(config.query, c.req.query())
         state = await config.state?.({ ...args, ...parsed }) ?? {}
-      } else if (querySchema) {
-        state = { query: await parseInput(querySchema, normalizeListQuery(c.req.query())), where: [] } satisfies ListState
+      } else if (listQuery) {
+        const requested = c.req.query()
+        const defaultOrder = requested.sort === undefined && listQuery.defaults?.sort === undefined
+          ? resource?.read?.defaultSort?.order
+          : undefined
+        const raw: Record<string, string> = {
+          ...(defaultOrder === undefined ? {} : { order: defaultOrder }),
+          ...listQuery.defaults,
+          ...requested,
+        }
+        const [first, ...rest] = listQuery.schemas
+        const inputFor = (schema: z.ZodType) => schema instanceof z.ZodObject && schema.def.catchall instanceof z.ZodNever
+          ? Object.fromEntries(Object.entries(raw).filter(([key]) => !listFields.has(key) || Object.hasOwn(schema.shape, key)))
+          : raw
+        let query = await parseInput(first, inputFor(first))
+        for (const schema of rest) {
+          const additions = await parseInput(schema, inputFor(schema))
+          const fields = Object.entries(additions).filter(([key, value]) =>
+            !Object.hasOwn(query, key) || value !== raw[key] || (schema instanceof z.ZodObject && Object.hasOwn(schema.shape, key)),
+          )
+          query = { ...query, ...Object.fromEntries(fields) }
+        }
+        state = { query, where: [] } satisfies ListState
       } else if (route.kind === 'create' || route.kind === 'update') {
         const entity = resource!.entity
         const operation = route.kind
-        const input = await parseInput(entity.schemas[operation], await jsonBody(c))
+        const input = await parseInput(entity.schemas[operation]!, await jsonBody(c))
         const values = await options.dataWrite?.({ c, entity, context: args.context, identity: args.identity, operation }) ?? {}
         state = operation === 'create' ? { input, values } : { id: params[endpoint.param!], input, values, where: [] }
       } else {
@@ -294,8 +321,8 @@ function requestHandler(
 
       const complete = layerArgs(args)
       let response = route.kind === 'route'
-        ? toResponse(c, await route.config.action(complete))
-        : await runResource(route, complete, source, resource?.enrich, enrichment ?? args)
+        ? toResponse(c, await route.config.action(complete), status)
+        : await runResource(route, complete, source, resource!, enrichment ?? args, status)
       for (const layer of [...entered].reverse()) {
         response = await runAfter(layer.pipeline, layerArgs(layer.args), response)
       }
@@ -317,41 +344,54 @@ function requestHandler(
   }
 }
 
-function toResponse(c: Context, value: unknown) {
-  return value instanceof Response ? value : c.json(value as object)
+function toResponse(c: Context, value: unknown, status: number) {
+  if (value instanceof Response) return value
+  if (status === 204 || status === 205 || status === 304) return c.body(null, status)
+  return c.json(value as object, status as ContentfulStatusCode)
 }
 
 async function runResource(
   route: Exclude<RuntimeRoute, { kind: 'route' }>,
   args: RuntimeArgs,
   source: ResourceOperations | undefined,
-  enrich: Resource['enrich'],
+  { entity, enrich }: Resource,
   enrichment: BaseArgs,
+  status: number,
 ) {
   const { c, state } = args
 
-  async function publicRecord(record: unknown) {
+  const select = enrich?.schema ?? entity.schemas.select
+
+  async function project(record: unknown) {
     if (!enrich) return record
     try {
-      return await enrich.schema.parseAsync(await enrich.run(record, enrichment))
+      return await enrich.run(record, enrichment)
     } catch (error) {
       if (isZodError(error)) throw new HttpError(500, 'internal_error')
       throw error
     }
   }
 
+  async function parseRecord(record: unknown) {
+    const result = await select.safeParseAsync(record)
+    if (!result.success) throw new HttpError(500, 'internal_error')
+    return result.data
+  }
+
   if (route.kind === 'list') {
     const listState = state as ListState
+    const { page, pageSize } = listState.query
     const { run, enrich: enrichList } = route.config
     const result = run ? await run(args) : await source!.list(listState)
-    const records = await Promise.all(result.data.map(publicRecord))
-    const data = await enrichList?.(records, args) ?? records
-    return c.json({ data, page: listState.query.page, limit: listState.query.limit, total: result.total })
+    const records = await Promise.all(result.data.map(project))
+    const enriched = await enrichList?.(records, args) ?? records
+    const data = await Promise.all(enriched.map(parseRecord))
+    return toResponse(c, { data, meta: { page, pageSize, total: result.total }, ...(result.context ? { context: result.context } : {}) }, status)
   }
   if (route.kind === 'delete') {
     const { run } = route.config
     if ((run ? await run(args) : await source!.delete(state as DetailState)) === false) throw notFound()
-    return c.json({ ok: true })
+    return toResponse(c, { ok: true }, status)
   }
 
   const { run, enrich: enrichRecord } = route.config
@@ -361,8 +401,9 @@ async function runResource(
   else if (route.kind === 'update') record = await source!.update(state as UpdateState<Record<string, unknown>>)
   else record = await source!.detail(state as DetailState)
   if (record == null && route.kind !== 'create') throw notFound()
-  const data = await publicRecord(record)
-  return c.json({ data: await enrichRecord?.(data, args) ?? data }, route.kind === 'create' ? 201 : 200)
+  const projected = await project(record)
+  const data = await parseRecord(await enrichRecord?.(projected, args) ?? projected)
+  return toResponse(c, { data }, status)
 }
 
 function httpErrorResponse(c: Context, error: HttpError) {

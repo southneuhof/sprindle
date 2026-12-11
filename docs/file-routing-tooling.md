@@ -20,3 +20,5 @@ In `+scope.ts`, use `import type { ParentScope } from './$types'`. In `+server.t
 Compile the manifest with the app source. Export the manifest file as a package subpath when other packages need the contract. Consumers import `RouteContract` as a type. In each consumer configuration, include the producer root and its `.sprindle/types` directory in `rootDirs` so TypeScript can resolve the same `./$types` imports.
 
 For scripts, import `generateRoutes` and `watchRoutes` from `@southneuhof/sprindle/tooling`. Call `await generateRoutes({ root, routesDir })` to generate once. Call `await watchRoutes({ root, routesDir, onBuild })` to generate and watch. Call `await watcher.close()` on the returned watcher during shutdown.
+
+Use `writeOpenApiFile(filePath, document)` from `@southneuhof/sprindle/tooling` to write a compiled OpenAPI document. It creates the parent directory and replaces the file atomically when the contents change.

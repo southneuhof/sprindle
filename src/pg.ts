@@ -29,7 +29,7 @@ const integerRanges: Record<string, readonly [number, number]> = {
 function columnPredicate(column: PgColumn, field: string, value: unknown) {
   const type = column.getSQLType()
   const raw = typeof value === 'bigint' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : value
-  const invalid = () => validationError([{ field, message: `Invalid ${type} value.` }])
+  const invalid = () => validationError([{ path: [field], message: `Invalid ${type} value.` }])
   if (typeof raw !== 'string') throw invalid()
 
   if (type === 'boolean') {
@@ -81,7 +81,7 @@ export function pgResource(db: PgDb | (() => PgDb), entity: Entity, read: ScopeR
 
   return {
     async list({ query, where }: { query: ParsedListQuery; where: readonly unknown[] }) {
-      const { page, limit, search, sort, order } = query
+      const { page, pageSize, search, sort, order } = query
       const listWhere = read.listWhere?.(query)
       const filters: SQL[] = []
       for (const [name, value] of Object.entries(query)) {
@@ -92,28 +92,27 @@ export function pgResource(db: PgDb | (() => PgDb), entity: Entity, read: ScopeR
           continue
         }
         const handled = read.listWhere && (queryShape ? Object.hasOwn(queryShape, name) : listWhere !== undefined)
-        if (!handled) throw validationError([{ field: name, message: 'Unknown filter.' }])
+        if (!handled) throw validationError([{ path: [name], message: 'Unknown filter.' }])
       }
 
       const pattern = search === undefined ? undefined : `%${search.replace(/[%_\\]/g, '\\$&')}%`
       if (pattern !== undefined && searchable.length === 0) {
-        throw validationError([{ field: 'search', message: 'Search is not supported.' }])
+        throw validationError([{ path: ['search'], message: 'Search is not supported.' }])
       }
       const searchWhere = pattern === undefined ? undefined : or(...searchable.map((column) => ilike(sql`${column}::text`, pattern)))
       const predicate = and(listWhere, ...filters, searchWhere, ...where as readonly (SQL | undefined)[])
       const custom = read.orderBy?.(query)
-      const column = sort === undefined ? read.defaultSort?.column : findColumn(sort)
+      const column = sort === undefined ? read.defaultSort?.column ?? tieBreak[0] : findColumn(sort)
       if (custom === undefined && sort !== undefined && !column) {
-        throw validationError([{ field: 'sort', message: 'Unknown sort column.' }])
+        throw validationError([{ path: ['sort'], message: 'Unknown sort column.' }])
       }
-      const direction = sort === undefined ? read.defaultSort?.order : order
       const ordered = custom === undefined
-        ? column ? [direction === 'desc' ? desc(column) : asc(column)] : []
+        ? column ? [order === 'desc' ? desc(column) : asc(column)] : []
         : [custom].flat().map((part) => sql`${part}`)
       const ordering = [...ordered, ...tieBreak.filter((part) => part !== column || custom !== undefined).map(asc)]
 
       async function readPage(connection: PgCommands) {
-        const data = await connection.select().from(table).where(predicate).orderBy(...ordering).limit(limit).offset((page - 1) * limit)
+        const data = await connection.select().from(table).where(predicate).orderBy(...ordering).limit(pageSize).offset((page - 1) * pageSize)
         const [total] = await connection.select({ total: count() }).from(table).where(predicate)
         return { data, total: total.total }
       }

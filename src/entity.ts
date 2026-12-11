@@ -3,9 +3,9 @@ import type { z } from 'zod'
 const ENTITY_MARK = Symbol.for('southneuhof.sprindle.entity')
 
 export interface EntitySchemas {
-  create: z.ZodType
-  update: z.ZodType
   select: z.ZodType
+  create?: z.ZodType
+  update?: z.ZodType
 }
 
 export interface Entity<TTable = unknown, TSchemas extends EntitySchemas = EntitySchemas> {
@@ -32,7 +32,10 @@ export function isEntity(value: unknown): value is Entity {
 }
 
 export type EntitySelect<T> = T extends Entity ? z.output<T['schemas']['select']> : Record<string, unknown>
-export type EntityCreateInput<T> = T extends Entity ? z.input<T['schemas']['create']> : unknown
-export type EntityCreateOutput<T> = T extends Entity ? z.output<T['schemas']['create']> : Record<string, unknown>
-export type EntityUpdateInput<T> = T extends Entity ? z.input<T['schemas']['update']> : unknown
-export type EntityUpdateOutput<T> = T extends Entity ? z.output<T['schemas']['update']> : Record<string, unknown>
+type WriteSchema<T, TOperation extends 'create' | 'update'> =
+  T extends Entity ? Extract<T['schemas'][TOperation], z.ZodType> : z.ZodType
+
+export type EntityCreateInput<T> = z.input<WriteSchema<T, 'create'>>
+export type EntityCreateOutput<T> = z.output<WriteSchema<T, 'create'>>
+export type EntityUpdateInput<T> = z.input<WriteSchema<T, 'update'>>
+export type EntityUpdateOutput<T> = z.output<WriteSchema<T, 'update'>>

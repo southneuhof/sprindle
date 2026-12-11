@@ -29,7 +29,7 @@ installSprindle(app, manifest)
 export { app }
 ```
 
-Call `GET /health` to get `{"ok":true}`. Use `generateOpenApi(manifest, { title: 'Example API', version: '1.0.0' })` from `@southneuhof/sprindle` to get an OpenAPI 3.1 document.
+Call `GET /health` to get `{"ok":true}`. Use `compileOpenApi(manifest, { title: 'Example API', version: '1.0.0' })` from `@southneuhof/sprindle` to get an OpenAPI 3.1 document.
 
 - [Route and scope reference](docs/reference.md)
 - [PostgreSQL resource recipe](docs/recipes.md)

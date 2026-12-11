@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest'
 import { z } from 'zod'
 import { defineEntity } from '../entity.js'
-import { generateOpenApi } from '../openapi.js'
-import { create, defineRoute, defineScope, detail, list, listQuery, update } from '../routes.js'
+import { compileOpenApi } from '../openapi.js'
+import { create, defineRoute, defineScope, deleteRoute, detail, list, listQuery, update } from '../routes.js'
 
 const json = (schema: unknown) => ({ content: { 'application/json': { schema } } })
 const query = (name: string, schema: unknown, required = false) => ({ name, schema, in: 'query', required })
@@ -24,35 +24,52 @@ test('documents request and response contracts for file routes and CRUD resource
   })
   const alternate = defineEntity('billing_plan', { table: {}, schemas: { ...entity.schemas, select } })
   const scope = defineScope({
-    entity, enrich: { schema: select.extend({ label: z.string() }), run: (row) => ({ ...row, label: row.id }) },
+    entity, read: { query: listQuery({ level: z.coerce.number().int().min(1) }) }, enrich: { schema: select.extend({ label: z.string() }), run: (row) => ({ ...row, label: row.id }) },
   })
   const info = { title: 'Billing', version: '2.0.0' }
-  const doc = generateOpenApi([
+  const doc = compileOpenApi([
     { httpPath: '/plans', sourcePath: 'plans', scopes: [scope], handlers: {
       GET: list({ query: { enumFilters: { tier: ['free', 'paid'] }, defaultSort: 'title', defaultOrder: 'desc' } }),
-      POST: create(),
+      POST: create({ meta: { permission: 'create-plans', operationId: 'createPlan', summary: 'Create a plan' } }),
     } },
-    { httpPath: '/plans/:id', sourcePath: 'plan', scopes: [scope], handlers: { GET: detail(), PATCH: update() } },
+    { httpPath: '/plans/:id', sourcePath: 'plan', scopes: [scope], handlers: { GET: detail(), PATCH: update(), DELETE: deleteRoute() } },
     { httpPath: '/other/:id', sourcePath: 'other', scopes: [defineScope({ entity: alternate })], handlers: { GET: detail() } },
-    { httpPath: '/report', sourcePath: 'report', scopes: [scope], handlers: {
+    { httpPath: '/report/:reportId', sourcePath: 'report', scopes: [scope], handlers: {
       GET: list({ query: listQuery({ region: z.literal('eu') }) }),
-      POST: defineRoute({ input: z.object({ year: z.number().int() }), query: z.object({ csv: z.literal('yes') }), action: () => null }),
+      POST: defineRoute({
+        input: z.object({ year: z.number().int() }),
+        query: z.object({ csv: z.literal('yes') }),
+        params: z.object({ reportId: z.string().regex(/^r-/) }),
+        response: { status: 202, schema: z.object({ queued: z.literal(true) }) },
+        action: () => ({ queued: true }),
+      }),
     } },
   ], info)
 
   const plans = doc.paths['/plans']
   const plan = doc.paths['/plans/{id}']
-  const report = doc.paths['/report']
+  const report = doc.paths['/report/{reportId}']
   expect(doc).toMatchObject({ openapi: '3.1.0', info })
   expect(plans.get).toMatchObject({ parameters: expect.arrayContaining([
-    query('page', expect.objectContaining({ default: 1 })), query('limit', expect.objectContaining({ default: 10 })),
+    query('page', expect.objectContaining({ default: 1 })), query('pageSize', expect.objectContaining({ default: 10 })),
+    query('level', expect.objectContaining({ type: 'integer', minimum: 1 }), true),
     query('tier', expect.objectContaining({ enum: ['free', 'paid'] })),
     query('sort', expect.objectContaining({ default: 'title' })),
     query('order', expect.objectContaining({ default: 'desc' })),
   ]) })
   expect(plan.get).toMatchObject({ parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }] })
-  expect(report.get).toMatchObject({ parameters: expect.arrayContaining([query('region', expect.objectContaining({ const: 'eu' }), true)]) })
-  expect(report.post).toMatchObject({ parameters: [query('csv', expect.objectContaining({ const: 'yes' }), true)] })
+  expect(report.get).toMatchObject({ parameters: expect.arrayContaining([
+    query('region', expect.objectContaining({ const: 'eu' }), true),
+    query('level', expect.objectContaining({ type: 'integer', minimum: 1 }), true),
+  ]) })
+  expect(report.post).toMatchObject({ parameters: [
+    { name: 'reportId', in: 'path', required: true, schema: { type: 'string', pattern: '^r-' } },
+    query('csv', expect.objectContaining({ const: 'yes' }), true),
+  ] })
+  expect(report.post).toMatchObject({ responses: { 202: json({ $ref: expect.stringContaining('/PostReportReportId202') }) } })
+  expect(doc.components.schemas.PostReportReportId202).toMatchObject({
+    properties: { queued: { const: true } }, required: ['queued'],
+  })
 
   const component = ({ $ref }: z.output<typeof ref>) => doc.components.schemas[$ref.split('/').at(-1) ?? '']
   const input = (operation: unknown) => component(inputs.parse(operation).requestBody.content['application/json'].schema)
@@ -68,7 +85,12 @@ test('documents request and response contracts for file routes and CRUD resource
   expect(component(enriched)).toMatchObject({ required: ['id', 'label'], properties: { label: { type: 'string' } } })
   expect(component(plain)).toMatchObject({ required: ['id'] })
   expect(plans.get).toMatchObject({ responses: { 200: json({
-    properties: { data: { type: 'array', items: enriched }, total: { type: 'integer' } },
+    properties: { data: { type: 'array', items: enriched }, meta: { required: ['page', 'pageSize', 'total'] } },
+    required: ['data', 'meta'],
   }) } })
-  expect(plans.post).toMatchObject({ responses: { 201: json({ properties: { data: enriched } }) } })
+  expect(plan.delete).toMatchObject({ responses: { 200: json({ properties: { ok: { const: true } } }) } })
+  expect(plans.post).toMatchObject({
+    'x-permission': 'create-plans', operationId: 'createPlan', summary: 'Create a plan',
+    responses: { 201: json({ properties: { data: enriched } }) },
+  })
 })

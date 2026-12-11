@@ -97,7 +97,7 @@ describe.skipIf(process.env.SPRINDLE_SKIP_PG === '1')('PostgreSQL resources', ()
 
   test('returns exact numeric totals for full, partial and empty pages with stable numeric ordering', async () => {
     for (const [page, expected] of [['1', [1, 3, 2]], ['2', [4]], ['3', []]] as const) {
-      const result = await resource.list(request({ page, limit: '3', sort: 'rank' }))
+      const result = await resource.list(request({ page, pageSize: '3', sort: 'rank' }))
       expect(ids.parse(result.data)).toEqual(expected)
       expect(result.total).toBe(4)
     }
@@ -113,7 +113,7 @@ describe.skipIf(process.env.SPRINDLE_SKIP_PG === '1')('PostgreSQL resources', ()
     expect(ids.parse((await resource.list(request({ search: '%' }))).data)).toEqual([1, 2])
     const withoutSearch = pgResource(db, entity, { searchColumns: [] })
     await expect(withoutSearch.list(request({ search: '%' }))).rejects.toMatchObject({
-      status: 400, code: 'validation_error', issues: [{ field: 'search', message: 'Search is not supported.' }],
+      status: 400, code: 'validation_error', issues: [{ path: ['search'], message: 'Search is not supported.' }],
     })
   })
 
@@ -121,7 +121,7 @@ describe.skipIf(process.env.SPRINDLE_SKIP_PG === '1')('PostgreSQL resources', ()
     ['rank', '1.5'], ['rank', '2147483648'], ['active', 'yes'], ['missing', '1'],
   ])('rejects invalid filter %s=%s', async (field, value) => {
     await expect(resource.list(request({ [field]: value }))).rejects.toMatchObject({
-      status: 400, code: 'validation_error', issues: [{ field }],
+      status: 400, code: 'validation_error', issues: [{ path: [field] }],
     })
   })
 
