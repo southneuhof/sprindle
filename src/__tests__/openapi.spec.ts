@@ -17,6 +17,26 @@ const record = z.object({
   }) }),
 })
 
+test('documents CSV success and JSON errors for a file route', () => {
+  const doc = compileOpenApi([
+    { httpPath: '/report', sourcePath: 'report', scopes: [], handlers: {
+      GET: defineRoute({
+        response: { status: 200, contentType: 'text/csv', schema: z.string() },
+        action: ({ c }) => c.text('name\nAda\n', 200, { 'Content-Type': 'text/csv' }),
+      }),
+    } },
+  ], { title: 'Reports', version: '1.0.0' })
+
+  const operation = doc.paths['/report'].get
+  expect(operation).toHaveProperty(['responses', '200', 'content'], {
+    'text/csv': { schema: { $ref: '#/components/schemas/GetReport200' } },
+  })
+  expect(doc.components.schemas.GetReport200).toEqual({ type: 'string' })
+  expect(operation).toHaveProperty(['responses', '400', 'content'], {
+    'application/json': { schema: { $ref: '#/components/schemas/HttpError' } },
+  })
+})
+
 test('documents request and response contracts for file routes and CRUD resources', () => {
   const select = z.object({ id: z.string() })
   const entity = defineEntity('billing-plan', {

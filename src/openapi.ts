@@ -121,18 +121,19 @@ export function compileOpenApi(manifest: FileRouteManifest, info: OpenApiInfo): 
         ...group.parameters.map((name) => ({ name, in: 'path', required: true, schema: params?.[name] ?? { type: 'string' } })),
         ...queryParameters(route, resource?.read?.query),
       ]
-      const { status, schema, headers } = resolveResponse(route)
+      const { status, schema, headers, contentType = 'application/json' } = resolveResponse(route)
       const { permission, summary, operationId } = route.config.meta ?? {}
       const responses = Object.fromEntries(
         [...new Set([400, 401, 403, 404, 500, ...Object.keys(route.config.errors ?? {}).map(Number), status])].map((code) => {
           const success = code === status
           const declared = success ? schema : route.config.errors?.[code]
           const bodyless = method === 'HEAD' || [204, 205, 304].includes(code) || declared instanceof z.ZodVoid
+          const body = bodyless ? undefined : declared ? component(`${operationName} ${code}`, declared, 'output')
+            : success ? responseSchema(route.kind, record) : error
           return [code, {
             description: success ? (code >= 300 ? 'Redirect' : 'Success') : code === 304 ? 'Not Modified' : 'Error',
-            ...(bodyless ? {} : {
-              content: json(declared ? component(`${operationName} ${code}`, declared, 'output')
-                : success ? responseSchema(route.kind, record) : error),
+            ...(body === undefined ? {} : {
+              content: success && contentType !== 'application/json' ? { [contentType]: { schema: body } } : json(body),
             }),
             ...(success && headers ? {
               headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, { schema: jsonSchema(value, 'output') }])),

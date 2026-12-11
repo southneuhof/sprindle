@@ -216,6 +216,7 @@ type CustomInput<TInput extends Schema, TQuery extends Schema> = TInput extends 
 
 interface ResponseDefinition {
   status?: number
+  contentType?: string
   schema: z.ZodType
   headers?: Record<string, z.ZodType>
 }
