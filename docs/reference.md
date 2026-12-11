@@ -53,9 +53,9 @@ and extends scope `read.query`. PostgreSQL uses table-field keys. Use
 `new HttpError(status, code, { message, issues, details })` returns JSON with
 `error` as the code. Issues use `{ path, message, code? }` with field names
 and numeric indexes. Use `compileOpenApi(manifest, info)` and declare
-`response: schema` or `response: { status, schema }`. Set `response.contentType`
-to document a success response type such as `text/csv`. The default is
-`application/json`. For other types, return a Hono response with the same
-`Content-Type`. JSON actions use the declared status. Map error statuses with
+`response: schema` or `response: { status, schema }`. Set `response.contentType` on custom `defineRoute` actions to document a non-JSON
+success response such as `text/csv`, and return a Hono response with the matching
+`Content-Type`. The default is `application/json`, which canonical resource
+factories (`list`, `detail`, `create`, `update`, `deleteRoute`) always serialize. JSON actions use the declared status. Map error statuses with
 `errors`. Use `meta.permission` for `x-permission`, and `meta.operationId` and
 `meta.summary` for operation metadata.
