@@ -1,15 +1,13 @@
 {
-  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "composite": true,
-    "allowImportingTsExtensions": true,
-    "rootDir": "./src",
+    "target": "ES2022",
+    "module": "NodeNext",
+    "rootDir": "src",
+    "noEmit": true,
     "strict": true,
-    "types": [
-      "node"
-    ]
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "types": ["node"]
   },
-  "include": [
-    "src/**/*"
-  ]
+  "include": ["src/**/*.ts"]
 }

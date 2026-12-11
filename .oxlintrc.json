@@ -105,18 +105,6 @@
       "plugins": [
         "typescript"
       ]
-    },
-    {
-      "files": [
-        "src/**/__tests__/**/*.ts"
-      ],
-      "rules": {
-        "no-constant-condition": "off",
-        "no-unused-vars": "off"
-      },
-      "plugins": [
-        "typescript"
-      ]
     }
   ]
 }

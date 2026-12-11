@@ -1,17 +1,16 @@
+import { z } from 'zod'
+
 export type ErrorIssue = { field?: string; message: string }
 
 export class HttpError extends Error {
-  readonly status: number
-  readonly code: string
-  readonly issues?: ErrorIssue[]
-
-  constructor(status: number, code: string, message?: string, issues?: ErrorIssue[]) {
-    // No message means no `message` key in the envelope; the code carries the meaning.
-    super(message ?? '')
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message?: string,
+    readonly issues?: ErrorIssue[],
+  ) {
+    super(message)
     this.name = 'HttpError'
-    this.status = status
-    this.code = code
-    this.issues = issues
   }
 }
 
@@ -25,33 +24,6 @@ export function validationError(messageOrIssues: string | ErrorIssue[]) {
     : new HttpError(400, 'validation_error', undefined, messageOrIssues)
 }
 
-/**
- * Maps an unknown thrown value onto the contract: HttpErrors pass through and
- * schema (Zod) failures become 400 validation errors. Everything else is not
- * ours to render.
- */
-export function toHttpError(error: unknown): HttpError | undefined {
-  if (isHttpError(error)) return error
-  if (!isSchemaError(error)) return undefined
-  return validationError(
-    error.issues.map((issue) => {
-      const field = Array.isArray(issue.path) ? issue.path.join('.') : undefined
-      return field ? { field, message: issue.message } : { message: issue.message }
-    }),
-  )
-}
-
-type SchemaError = { issues: { path?: unknown[]; message: string }[] }
-
-function isSchemaError(value: unknown): value is SchemaError {
-  return Boolean(
-    value instanceof Error &&
-      value.name === 'ZodError' &&
-      Array.isArray((value as unknown as SchemaError).issues) &&
-      (value as unknown as SchemaError).issues.every((issue) => typeof issue?.message === 'string'),
-  )
-}
-
 export function unauthorized(message?: string) {
   return new HttpError(401, 'unauthorized', message)
 }
@@ -62,4 +34,25 @@ export function forbidden(message?: string) {
 
 export function notFound(message?: string) {
   return new HttpError(404, 'not_found', message)
+}
+
+type ZodIssues = { issues: Array<{ path?: readonly PropertyKey[]; message: string }> }
+
+export function isZodError(error: unknown): error is ZodIssues {
+  return error instanceof z.core.$ZodError
+}
+
+export function zodErrorIssues(error: ZodIssues): ErrorIssue[] {
+  return error.issues.map(({ path, message }) => {
+    const field = path?.map(String).join('.')
+    return field ? { field, message } : { message }
+  })
+}
+
+export function toErrorEnvelope(error: HttpError) {
+  return {
+    error: error.code,
+    ...(error.message ? { message: error.message } : {}),
+    ...(error.issues?.length ? { issues: error.issues } : {}),
+  }
 }

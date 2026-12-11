@@ -4,24 +4,32 @@ Generated from source by `node scripts/generate-framework-catalog.mjs`. Do not e
 
 ## Route and scope constructors (`@southneuhof/sprindle`)
 
-| Constructor | Options | Source |
+See [routes.ts](src/routes.ts) for the constructor types.
+
+| Constructor | Options |
+|---|---|
+| `defineScope` | `before`, `authorize`, `validate`, `after`, `error`, `context`, `identity`, `entity`, `read`, `source`, `enrich` |
+| `defineRoute` | `before`, `authorize`, `validate`, `after`, `error`, `input`, `query`, `middleware`, `state`, `action` |
+| `list` | `before`, `authorize`, `validate`, `after`, `error`, `run`, `enrich`, `query` |
+| `detail` | `before`, `authorize`, `validate`, `after`, `error`, `run`, `enrich`, `param` |
+| `create` | `before`, `authorize`, `validate`, `after`, `error`, `run`, `enrich` |
+| `update` | `before`, `authorize`, `validate`, `after`, `error`, `run`, `enrich`, `param` |
+| `deleteRoute` | `before`, `authorize`, `validate`, `after`, `error`, `param`, `run` |
+
+- Use `forScope<Scope>()` with the generated `./$types`. Use `authenticated()` in an authorization hook.
+- Use `listQuery(extra?)` to declare list filters. The list query policy accepts `defaultSort`, `defaultOrder`, `enumFilters`.
+- The `read` option on a scope accepts `searchColumns`, `defaultSort`, `keyWhere`, `listWhere`, `orderBy`, `tieBreak`, `query`.
+
+## Entities, PostgreSQL, Hono, OpenAPI, errors, and route generation
+
+| Import | API | Source |
 |---|---|---|
-| `defineScope` | `context`, `identity`, `before`, `authorize`, `validate`, `after`, `error`, `entity`, `enrich` | `packages/sprindle/src/routes/define-scope.ts` |
-| `defineRoute` | `authorize`, `before`, `validate`, `after`, `error`, `openapi`, `middleware`, `state`, `action` | `packages/sprindle/src/routes/define-route.ts` |
-| `list` | `authorize`, `before`, `validate`, `after`, `error`, `query{defaultSort,defaultOrder,enumFilters}`, `enrich`, `run` | `packages/sprindle/src/routes/define-route.ts` |
-| `detail` | `authorize`, `before`, `validate`, `after`, `error`, `param`, `enrich`, `run` | `packages/sprindle/src/routes/define-route.ts` |
-| `create` | `authorize`, `before`, `validate`, `after`, `error`, `enrich`, `run` | `packages/sprindle/src/routes/define-route.ts` |
-| `update` | `authorize`, `before`, `validate`, `after`, `error`, `param`, `enrich`, `run` | `packages/sprindle/src/routes/define-route.ts` |
-| `deleteRoute` | `authorize`, `before`, `validate`, `after`, `error`, `param`, `run` | `packages/sprindle/src/routes/define-route.ts` |
-
-- Additional route helpers: `authenticated()`, `created(c, data)`.
-
-## Entity, source, locking, and errors
-
-- `@southneuhof/sprindle/entity`: `createEntity(config)`, `isDomainEntity(value)`
-  - `createEntity({ table, schemas, read })` read options: `pinnedOrder`, `searchColumns`, `virtual`
-- `@southneuhof/sprindle/source`: `lockRow<T>(db: LockDb, table: T, id: string, options?: LockRowOptions)` with options `require`, `failMessage`, `where` (adds `deletedAt IS NULL` automatically, throws 404 or 409 `invalid_transition`).
-- `@southneuhof/sprindle` errors: `new HttpError(status: number, code: string, message?: string, issues?: ErrorIssue[])`, `validationError(messageOrIssues: string | ErrorIssue[])`, `unauthorized(message?: string)`, `forbidden(message?: string)`, `notFound(message?: string)`
+| `@southneuhof/sprindle/entity` | `defineEntity<TTable, TSchemas>(name: string, config: { table: TTable; schemas: TSchemas })`, `isEntity(value: unknown)` | [entity.ts](src/entity.ts) |
+| `@southneuhof/sprindle/pg` | `pgAdapter(db: PgDb \| (() => PgDb))`, `pgResource(db: PgDb \| (() => PgDb), entity: Entity, read?: ScopeReadConfig)` | [pg.ts](src/pg.ts) |
+| `@southneuhof/sprindle/hono` | `installSprindle<TApp>(app: TApp, manifest: FileRouteManifest, options?: SprindleInstallOptions)`, `requestContext()`, `sprindleOnError(error: Error, c: Context)`, `sprindleNotFound(c: Context)` | [hono.ts](src/hono.ts) |
+| `@southneuhof/sprindle` | `generateOpenApi(manifest: FileRouteManifest, info: OpenApiInfo)` | [openapi.ts](src/openapi.ts) |
+| `@southneuhof/sprindle` | `new HttpError(status: number, code: string, message?: string, issues?: ErrorIssue[])`, `validationError(messageOrIssues: string \| ErrorIssue[])`, `unauthorized(message?: string)`, `forbidden(message?: string)`, `notFound(message?: string)` | [errors.ts](src/errors.ts) |
+| `@southneuhof/sprindle/tooling` | `generateRoutes({ root, routesDir, outDir = '.sprindle' }: GenerateOptions)`, `watchRoutes(options: WatchOptions)` | [tooling.ts](src/tooling.ts) |
 
 ## App API shared helpers (`apps/api/src/`)
 
@@ -34,4 +42,3 @@ Generated from source by `node scripts/generate-framework-catalog.mjs`. Do not e
 | `apps/api/src/soft-delete.ts` | `softDeleteValues(columns, userId, reason?)`, `softDeleteRoute(options)` |
 | `apps/api/src/unique-violation.ts` | `isUniqueViolation(error)`, `onError(error, c)` |
 | `apps/api/src/audit.ts` | `auditStamp()` |
-| `apps/api/src/request-body.ts` | `readJsonBody(c)` |
