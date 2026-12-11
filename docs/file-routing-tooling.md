@@ -1,24 +1,19 @@
 # Generate route files
 
-Run `pnpm exec sprindle-routes-build` at the app package root. Use `pnpm exec sprindle-routes-dev` to update the output when route files change. Both commands accept the project root and route directory as optional arguments. The defaults are `.` and `src/routes`.
+At the app root run `pnpm exec sprindle-routes-build` or watch with
+`pnpm exec sprindle-routes-dev`. Positional root and routes arguments default
+to `.` and `src/routes`. Output is `.sprindle/routes.ts` (`manifest`,
+`RouteContract`) and per-directory `.sprindle/types/src/routes/**/$types.d.ts`.
+Generation removes obsolete types.
 
-The generator writes `.sprindle/routes.ts` with the runtime `manifest` and the `RouteContract` type. It writes a `$types.d.ts` file under `.sprindle/types/src/routes` for each directory with a route or scope. The generator removes obsolete declarations.
+Add `[".", "./.sprindle/types"]` to TypeScript `rootDirs` and include
+`src/**/*` and `.sprindle/routes.ts`. Import `ParentScope` for `+scope.ts` and
+`Scope` for `+server.ts` from `./$types`; pass to `forScope`. Compile
+the manifest with the app. Export its subpath for consumers of the
+`RouteContract` type. Add the producer root and its generated types to consumer
+`rootDirs`.
 
-Add these settings to the app's TypeScript configuration.
-
-```json
-{
-  "compilerOptions": {
-    "rootDirs": [".", "./.sprindle/types"]
-  },
-  "include": ["src/**/*", ".sprindle/routes.ts"]
-}
-```
-
-In `+scope.ts`, use `import type { ParentScope } from './$types'`. In `+server.ts`, use `import type { Scope } from './$types'`. Pass the type to `forScope`.
-
-Compile the manifest with the app source. Export the manifest file as a package subpath when other packages need the contract. Consumers import `RouteContract` as a type. In each consumer configuration, include the producer root and its `.sprindle/types` directory in `rootDirs` so TypeScript can resolve the same `./$types` imports.
-
-For scripts, import `generateRoutes` and `watchRoutes` from `@southneuhof/sprindle/tooling`. Call `await generateRoutes({ root, routesDir })` to generate once. Call `await watchRoutes({ root, routesDir, onBuild })` to generate and watch. Call `await watcher.close()` on the returned watcher during shutdown.
-
-Use `writeOpenApiFile(filePath, document)` from `@southneuhof/sprindle/tooling` to write a compiled OpenAPI document. It creates the parent directory and replaces the file atomically when the contents change.
+From `@southneuhof/sprindle/tooling` call `generateRoutes({ root, routesDir })`
+or `watchRoutes({ root, routesDir, onBuild })`. Await `watcher.close()` on
+shutdown. `writeOpenApiFile(filePath, document)` creates the parent and
+replaces changed content atomically.

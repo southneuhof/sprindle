@@ -1,36 +1,16 @@
 # Sprindle
 
-Sprindle registers file routes on a Hono app. Route scopes share context, access checks, and resource configuration.
+Sprindle installs typed file routes and inherited scopes on Hono.
 
-## Add a route
+Export `GET = defineRoute({ action: () => ({ ok: true }) })` from
+`src/routes/health/+server.ts`. Import `defineRoute` from
+`@southneuhof/sprindle`. Build the workspace package with
+`pnpm --filter @southneuhof/sprindle build`. Run `pnpm exec sprindle-routes-build`
+from the app root.
 
-Create `src/routes/health/+server.ts`.
+Import `manifest` from `../.sprindle/routes.js`. Use `installSprindle(app, manifest)`,
+`app.onError(sprindleOnError)`, and `app.notFound(sprindleNotFound)` with
+helpers from `@southneuhof/sprindle/hono`. `GET /health` returns `{ ok: true }`.
+Use `compileOpenApi(manifest, { title, version })` for OpenAPI 3.1.
 
-```ts
-import { defineRoute } from '@southneuhof/sprindle'
-
-export const GET = defineRoute({ action: () => ({ ok: true }) })
-```
-
-For a workspace checkout, run `pnpm --filter @southneuhof/sprindle build` at the workspace root. Then run `pnpm exec sprindle-routes-build` at the app package root.
-
-Add this code to `src/app.ts`.
-
-```ts
-import { Hono } from 'hono'
-import { installSprindle, sprindleNotFound, sprindleOnError } from '@southneuhof/sprindle/hono'
-import { manifest } from '../.sprindle/routes.js'
-
-const app = new Hono()
-app.onError(sprindleOnError)
-app.notFound(sprindleNotFound)
-installSprindle(app, manifest)
-
-export { app }
-```
-
-Call `GET /health` to get `{"ok":true}`. Use `compileOpenApi(manifest, { title: 'Example API', version: '1.0.0' })` from `@southneuhof/sprindle` to get an OpenAPI 3.1 document.
-
-- [Route and scope reference](docs/reference.md)
-- [PostgreSQL resource recipe](docs/recipes.md)
-- [Route generation and TypeScript configuration](docs/file-routing-tooling.md)
+[Reference](docs/reference.md) · [PostgreSQL recipe](docs/recipes.md) · [Tooling](docs/file-routing-tooling.md)
