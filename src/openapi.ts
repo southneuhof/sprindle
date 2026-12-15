@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { errorEnvelopeSchema } from './errors.js'
-import { compileManifest, type FileRouteManifest } from './hono.js'
-import { httpMethods, listMetaSchema, resolveListQuery, resolveResponse, type RuntimeRoute } from './routes.js'
+import { compileManifest, recordSchema, writeContract, type FileRouteManifest } from './manifest.js'
+import { httpMethods, isBodylessStatus, listMetaSchema, resolveListQuery, resolveResponse, type RuntimeRoute, type ScopeReadConfig } from './routes.js'
 
 export interface OpenApiInfo {
   title: string
@@ -20,10 +20,6 @@ export interface OpenApiDocument {
 function jsonSchema(schema: z.ZodType, io: 'input' | 'output') {
   const { $schema: _dialect, ...value } = z.toJSONSchema(schema, { io, unrepresentable: 'any' })
   return value
-}
-
-function json(schema: Schema) {
-  return { 'application/json': { schema } }
 }
 
 function object(properties: Record<string, Schema>, optional: Record<string, Schema> = {}) {
@@ -60,7 +56,7 @@ function propertiesOf(schema: z.core.JSONSchema.JSONSchema) {
   }
 }
 
-function queryParameters(route: RuntimeRoute, inherited: Parameters<typeof resolveListQuery>[1]) {
+function queryParameters(route: RuntimeRoute, inherited: ScopeReadConfig['query']) {
   const { schemas, defaults } = route.kind === 'list' ? resolveListQuery(route.config.query, inherited)
     : { schemas: route.kind === 'route' && route.config.query ? [route.config.query] : [], defaults: undefined }
   const fields = propertiesOf({ allOf: schemas.map((schema) => jsonSchema(schema, 'input')) })
@@ -100,7 +96,7 @@ export function compileOpenApi(manifest: FileRouteManifest, info: OpenApiInfo): 
 
   const error = component('HttpError', errorEnvelopeSchema, 'output')
   for (const group of compileManifest(manifest)) {
-    const path = group.httpPath.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, '{$1}')
+    const path = group.httpPath.replace(/:([^/]+)/g, '{$1}')
     const operations: Record<string, unknown> = {}
     document.paths[path] = operations
     for (const method of httpMethods) {
@@ -108,13 +104,10 @@ export function compileOpenApi(manifest: FileRouteManifest, info: OpenApiInfo): 
       if (!endpoint) continue
       const { route, resource } = endpoint
       const operationName = `${method.toLowerCase()} ${path}`
-      const entity = resource?.entity
-      const select = resource?.enrich?.schema ?? entity?.schemas.select
-      const record = entity && select && route.kind !== 'route' && route.kind !== 'delete'
-        ? component(entity.name, select, 'output')
-        : {}
-      const input = route.kind === 'route' ? route.config.input
-        : route.kind === 'create' || route.kind === 'update' ? entity?.schemas[route.kind] : undefined
+      const select = resource && recordSchema(resource)
+      const record = resource && select && route.kind !== 'route' && route.kind !== 'delete'
+        ? component(resource.entity.name, select, 'output') : {}
+      const input = route.kind === 'route' ? route.config.input : writeContract(route, resource)?.input
       const form = route.kind === 'route' ? route.config.form : undefined
       const params = route.kind === 'route' && route.config.params ? jsonSchema(route.config.params, 'input').properties : undefined
       const parameters = [
@@ -123,44 +116,39 @@ export function compileOpenApi(manifest: FileRouteManifest, info: OpenApiInfo): 
       ]
       const { status, schema, headers, contentType = 'application/json' } = resolveResponse(route)
       const { permission, summary, operationId } = route.config.meta ?? {}
-      const responses = Object.fromEntries(
-        [...new Set([400, 401, 403, 404, 500, ...Object.keys(route.config.errors ?? {}).map(Number), status])].map((code) => {
-          const success = code === status
-          const declared = success ? schema : route.config.errors?.[code]
-          const bodyless = method === 'HEAD' || [204, 205, 304].includes(code) || declared instanceof z.ZodVoid
-          const body = bodyless ? undefined : declared ? component(`${operationName} ${code}`, declared, 'output')
+      const responses: Record<number, unknown> = {}
+      const errors = route.config.errors ?? {}
+      const codes = new Set([400, 401, 403, 404, 500, ...Object.keys(errors).map(Number), status])
+      for (const code of codes) {
+        const success = code === status
+        const declared = success ? schema : errors[code]
+        const description = success ? (code >= 300 ? 'Redirect' : 'Success') : code === 304 ? 'Not Modified' : 'Error'
+        const response: Schema = { description }
+        if (method !== 'HEAD' && !isBodylessStatus(code) && !(declared instanceof z.ZodVoid)) {
+          const body = declared ? component(`${operationName} ${code}`, declared, 'output')
             : success ? responseSchema(route.kind, record) : error
-          return [code, {
-            description: success ? (code >= 300 ? 'Redirect' : 'Success') : code === 304 ? 'Not Modified' : 'Error',
-            ...(body === undefined ? {} : {
-              content: success && contentType !== 'application/json' ? { [contentType]: { schema: body } } : json(body),
-            }),
-            ...(success && headers ? {
-              headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, { schema: jsonSchema(value, 'output') }])),
-            } : {}),
-          }]
-        }),
-      )
-      operations[method.toLowerCase()] = {
-        responses,
-        ...(permission === undefined ? {} : { 'x-permission': permission }),
-        ...(operationId === undefined ? {} : { operationId }),
-        ...(summary === undefined ? {} : { summary }),
-        ...(parameters.length ? { parameters } : {}),
-        ...(input || form ? {
-          requestBody: {
-            required: true,
-            content: {
-              ...(input ? json(component(
-                route.kind === 'route' ? `${operationName} Input` : `${entity?.name} ${route.kind}`,
-                input,
-                'input',
-              )) : {}),
-              ...(form ? { 'application/x-www-form-urlencoded': { schema: jsonSchema(form, 'input') } } : {}),
-            },
-          },
-        } : {}),
+          response.content = { [success ? contentType : 'application/json']: { schema: body } }
+        }
+        if (success && headers) {
+          response.headers = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, { schema: jsonSchema(value, 'output') }]))
+        }
+        responses[code] = response
       }
+      const operation: Schema = { responses }
+      if (permission !== undefined) operation['x-permission'] = permission
+      if (operationId !== undefined) operation.operationId = operationId
+      if (summary !== undefined) operation.summary = summary
+      if (parameters.length) operation.parameters = parameters
+      if (input || form) {
+        const content: Schema = {}
+        if (input) {
+          const name = route.kind === 'route' ? `${operationName} Input` : `${resource?.entity.name} ${route.kind}`
+          content['application/json'] = { schema: component(name, input, 'input') }
+        }
+        if (form) content['application/x-www-form-urlencoded'] = { schema: jsonSchema(form, 'input') }
+        operation.requestBody = { required: true, content }
+      }
+      operations[method.toLowerCase()] = operation
     }
   }
   return document

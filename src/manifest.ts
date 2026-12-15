@@ -1,0 +1,143 @@
+import { isEntity, type Entity } from './entity.js'
+import { httpMethods, isRouteDefinition, isScopeDefinition } from './routes.js'
+import type { HttpMethod, ResourceOperations, RuntimeRoute, RuntimeScopeConfig, ScopeReadConfig } from './routes.js'
+
+export interface FileRouteManifestEntry {
+  httpPath: string
+  sourcePath: string
+  scopes: readonly unknown[]
+  handlers: Record<string, unknown>
+}
+
+export type FileRouteManifest = readonly FileRouteManifestEntry[]
+
+export interface Resource {
+  entity: Entity
+  source?: ResourceOperations
+  read?: ScopeReadConfig
+  enrich?: RuntimeScopeConfig['enrich']
+  adapterScope: object
+}
+
+export interface Endpoint {
+  sourcePath: string
+  scopes: RuntimeScopeConfig[]
+  resource?: Resource
+  route: RuntimeRoute
+  param?: string
+}
+
+interface PathGroup {
+  httpPath: string
+  parameters: string[]
+  methods: Map<HttpMethod, Endpoint>
+  sourcePath: string
+}
+
+const resourceMethods = {
+  list: 'GET',
+  detail: 'GET',
+  create: 'POST',
+  update: 'PATCH',
+  delete: 'DELETE',
+} satisfies Record<Exclude<RuntimeRoute['kind'], 'route'>, HttpMethod>
+
+export function writeContract({ kind }: RuntimeRoute, resource?: Resource) {
+  if (kind === 'create' || kind === 'update') return { operation: kind, input: resource?.entity.schemas[kind] }
+}
+
+export function recordSchema(resource: Resource) {
+  return resource.enrich?.schema ?? resource.entity.schemas.select
+}
+
+export function pathParameters(segments: readonly string[], sourcePath: string) {
+  const parameters: string[] = []
+  for (const segment of segments) {
+    if (segment.startsWith(':') && isPathParameter(segment.slice(1))) {
+      parameters.push(segment.slice(1))
+    } else if (!isStaticSegment(segment)) {
+      throw new Error(`${sourcePath}: invalid path segment "${segment}".`)
+    }
+  }
+  if (new Set(parameters).size !== parameters.length) throw new Error(`${sourcePath}: duplicate path parameter.`)
+  return parameters
+}
+
+function resolveScopes({ scopes: definitions, sourcePath }: FileRouteManifestEntry) {
+  const scopes: RuntimeScopeConfig[] = []
+  let resource: Resource | undefined
+  for (const scope of definitions) {
+    if (!isScopeDefinition(scope)) throw new Error(`${sourcePath}: invalid scope definition.`)
+    const config = scope.config
+    scopes.push(config)
+    if (config.entity !== undefined) {
+      if (!isEntity(config.entity)) throw new Error(`${sourcePath}: use defineEntity in the entity scope.`)
+      resource = { entity: config.entity, source: config.source, read: config.read, enrich: config.enrich, adapterScope: scope }
+    } else if (config.read || config.source || config.enrich) {
+      if (!resource) throw new Error(`${sourcePath}: read, source, and enrich require an entity scope.`)
+      if (config.source || config.read) resource.adapterScope = scope
+      if (config.source) resource.source = config.source
+      if (config.read) resource.read = config.read
+      if (config.enrich) resource.enrich = config.enrich
+    }
+  }
+  return { scopes, resource }
+}
+
+export function compileManifest(manifest: FileRouteManifest) {
+  const groups = new Map<string, PathGroup>()
+  for (const entry of manifest) {
+    const { sourcePath } = entry
+    const httpPath = entry.httpPath.replace(/\/+$/, '') || '/'
+    if (!entry.httpPath.startsWith('/')) throw new Error(`${sourcePath}: invalid route path "${entry.httpPath}".`)
+    const segments = httpPath === '/' ? [] : httpPath.slice(1).split('/')
+    const parameters = pathParameters(segments, sourcePath)
+    const { scopes, resource } = resolveScopes(entry)
+    const key = segments.map((segment) => segment.startsWith(':') ? ':' : segment).join('/')
+    const group = groups.get(key) ?? { httpPath, parameters, methods: new Map<HttpMethod, Endpoint>(), sourcePath }
+    if (group.httpPath !== httpPath) {
+      throw new Error(`${sourcePath}: parameter names for ${httpPath} conflict with ${group.sourcePath}.`)
+    }
+    for (const method of httpMethods) {
+      if (!Object.hasOwn(entry.handlers, method)) continue
+      const route = entry.handlers[method]
+      if (!isRouteDefinition(route)) throw new Error(`${sourcePath}: ${method} must use a Sprindle route helper.`)
+      const previous = group.methods.get(method)
+      if (previous) throw new Error(`${sourcePath}: duplicate ${method} ${httpPath}; also ${previous.sourcePath}.`)
+      if (route.kind !== 'route') {
+        if (resourceMethods[route.kind] !== method) throw new Error(`${sourcePath}: ${route.kind} cannot be exported as ${method}.`)
+        if (!resource) throw new Error(`${sourcePath}: ${route.kind} needs an entity scope.`)
+        const write = writeContract(route, resource)
+        if (write && !write.input) {
+          throw new Error(`${sourcePath}: ${route.kind} needs a write schema for "${resource.entity.name}".`)
+        }
+      }
+      let param: string | undefined
+      if (route.kind === 'detail' || route.kind === 'update' || route.kind === 'delete') {
+        param = route.config.param ?? 'id'
+        if (!parameters.includes(param)) throw new Error(`${sourcePath}: ${route.kind} needs parameter "${param}".`)
+      }
+      group.methods.set(method, { sourcePath, scopes, resource, route, param })
+    }
+    groups.set(key, group)
+  }
+  return [...groups.values()].filter(({ methods }) => methods.size).sort((a, b) => compareRoutePaths(a.httpPath, b.httpPath))
+}
+
+export function isPathParameter(name: string) {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+}
+
+export function isStaticSegment(segment: string) {
+  return /^[^/:*{}[\]?#\\]+$/.test(segment) && segment !== '.' && segment !== '..'
+}
+
+export function compareRoutePaths(left: string, right: string) {
+  const a = left.split('/')
+  const b = right.split('/')
+  for (let index = 0; index < Math.min(a.length, b.length); index++) {
+    const difference = Number(a[index].startsWith(':')) - Number(b[index].startsWith(':'))
+    if (difference) return difference
+  }
+  return b.length - a.length || (left < right ? -1 : Number(left > right))
+}

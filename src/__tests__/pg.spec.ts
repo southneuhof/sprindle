@@ -12,7 +12,7 @@ import { listQuery } from '../routes.js'
 import type { ResourceOperations } from '../routes.js'
 
 function databaseUrl() {
-  const envFile = new URL('../../../../apps/api/.env', import.meta.url)
+  const envFile = new URL('../../../../apps/api/.env.test', import.meta.url)
   const url = process.env.DATABASE_URL || (existsSync(envFile) && parseEnv(readFileSync(envFile, 'utf8')).DATABASE_URL)
   if (!url) throw new Error('Set DATABASE_URL to run the Sprindle PostgreSQL tests.')
   return url

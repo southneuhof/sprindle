@@ -1,17 +1,18 @@
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import type { Stats } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { watch } from 'chokidar'
 import type { OpenApiDocument } from './openapi.js'
-import { compareRoutePaths, isPathParameter, isStaticSegment } from './routes.js'
+import { compareRoutePaths, isPathParameter, isStaticSegment, pathParameters } from './manifest.js'
 
 interface RouteDirectory {
   relativeDir: string
   httpPath: string
   parameters: string[]
-  parentScopes: readonly string[]
-  scopePath?: string
+  scopes: readonly string[]
+  hasScope: boolean
   serverPath?: string
 }
 
@@ -49,19 +50,17 @@ async function discoverRoutes(routesDir: string): Promise<RouteDirectory[]> {
     const files = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name))
     const scopePath = files.has('+scope.ts') ? join(dir, '+scope.ts') : undefined
     const serverPath = files.has('+server.ts') ? join(dir, '+server.ts') : undefined
+    const scopes = scopePath ? [...parentScopes, scopePath] : parentScopes
     if (scopePath || serverPath) {
-      const parameters = segments.filter((segment) => segment.startsWith(':')).map((segment) => segment.slice(1))
-      if (new Set(parameters).size !== parameters.length) throw new Error(`${dir}: duplicate path parameter.`)
       discovered.push({
         relativeDir: relative(routesDir, dir),
         httpPath: `/${segments.join('/')}`,
-        parameters,
-        parentScopes,
-        scopePath,
+        parameters: pathParameters(segments, dir),
+        scopes,
+        hasScope: Boolean(scopePath),
         serverPath,
       })
     }
-    const scopes = scopePath ? [...parentScopes, scopePath] : parentScopes
     for (const entry of entries) {
       if (!entry.isDirectory() || ignoredDirectory(entry.name)) continue
       const child = join(dir, entry.name)
@@ -139,10 +138,9 @@ function scopeChain(scopes: readonly string[]) {
 }
 
 function declaration(path: string, directory: RouteDirectory) {
-  const { parentScopes, scopePath, parameters } = directory
-  const scopes = scopePath ? [...parentScopes, scopePath] : parentScopes
+  const { scopes, hasScope, parameters } = directory
   const names = scopes.map((_, index) => `scope${index}`)
-  const parent = scopeChain(names.slice(0, parentScopes.length))
+  const parent = scopeChain(hasScope ? names.slice(0, -1) : names)
   return [
     "import type { MergeScopes, RouteArgs as SprindleRouteArgs, ScopeView, WithParams } from '@southneuhof/sprindle'",
     ...scopes.map((scope, index) => `import type ${names[index]} from ${importPath(path, scope)}`),
@@ -150,7 +148,7 @@ function declaration(path: string, directory: RouteDirectory) {
     `type Params = { ${parameters.map((name) => `${name}: string`).join(', ')} }`,
     `type Parent = ${parent}`,
     'export type ParentScope = WithParams<Parent, Params>',
-    `export type Scope = WithParams<${scopePath ? `MergeScopes<Parent, typeof ${names.at(-1)}>` : 'Parent'}, Params>`,
+    `export type Scope = WithParams<${hasScope ? `MergeScopes<Parent, typeof ${names.at(-1)}>` : 'Parent'}, Params>`,
     'export type RouteArgs = SprindleRouteArgs<Scope>',
     '',
   ].join('\n')
@@ -177,12 +175,11 @@ export async function generateRoutes({ root, routesDir, outDir = '.sprindle' }: 
   const entries: string[] = []
   const expected = new Set<string>()
   for (const directory of directories) {
-    const { relativeDir, parentScopes, scopePath, serverPath, httpPath } = directory
+    const { relativeDir, scopes, serverPath, httpPath } = directory
     const path = join(types, routePath, relativeDir, '$types.d.ts')
     expected.add(path)
     await writeChanged(path, declaration(path, directory))
     if (!serverPath) continue
-    const scopes = scopePath ? [...parentScopes, scopePath] : parentScopes
     entries.push([
       '  {',
       `    httpPath: ${JSON.stringify(httpPath)},`,
@@ -250,30 +247,22 @@ export async function watchRoutes(options: WatchOptions) {
     }, 50)
   })
   watcher.on('error', onError)
+  async function close() {
+    closed = true
+    clearTimeout(timer)
+    await watcher.close()
+    await running
+  }
+
   try {
-    await new Promise<void>((ready, reject) => {
-      watcher.once('ready', () => {
-        watcher.off('error', reject)
-        ready()
-      })
-      watcher.once('error', reject)
-    })
+    await once(watcher, 'ready')
     pending = true
     build()
     await running
   } catch (error) {
-    closed = true
-    clearTimeout(timer)
-    await watcher.close()
+    await close()
     throw error
   }
 
-  return {
-    async close() {
-      closed = true
-      clearTimeout(timer)
-      await watcher.close()
-      await running
-    },
-  }
+  return { close }
 }

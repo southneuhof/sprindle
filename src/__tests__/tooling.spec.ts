@@ -52,7 +52,6 @@ test('generates a manifest and route declarations that compile with rootDirs', a
   `)
   await routeFile(route + '/+server.ts', `
     import { list } from '@southneuhof/sprindle'
-    export type ServerMetadata = { enabled: boolean }
     export * from './report.js'
     export const GET = list()
   `)
@@ -81,7 +80,6 @@ test('generates a manifest and route declarations that compile with rootDirs', a
     import { expectTypeOf } from 'vitest'
     import type { InferRouteContract } from '@southneuhof/sprindle'
     import type { manifest } from '../.sprindle/routes.js'
-    import type { ServerMetadata } from './routes/${route}/+server.js'
     type Contract = InferRouteContract<typeof manifest>
     type Get = Extract<Contract, { method: 'get' }>['definition']
     type Post = Extract<Contract, { method: 'post' }>['definition']
@@ -91,13 +89,11 @@ test('generates a manifest and route declarations that compile with rootDirs', a
     expectTypeOf<ListOutput['meta']>().toEqualTypeOf<{ page: number; pageSize: number; total: number }>()
     expectTypeOf<NonNullable<Post['input']>>().toEqualTypeOf<{ json: { value: number } }>()
     expectTypeOf<NonNullable<Post['output']>>().toEqualTypeOf<{ key: string; userId: number; value: number }>()
-    expectTypeOf<ServerMetadata>().toEqualTypeOf<{ enabled: boolean }>()
   `)
 
   await generateRoutes({ root, routesDir })
   const manifest = await readFile(join(root, '.sprindle/routes.ts'), 'utf8')
   expect(manifest).not.toContain('orphan/+scope')
-  await access(join(root, typeFile(route)))
   await access(join(root, typeFile('(staff)')))
   await promisify(execFile)(join(packageDir, 'node_modules/.bin/tsc'), ['--noEmit', '-p', 'tsconfig.json'], { cwd: root })
     .catch((error: Error & { stdout?: string }) => { throw new Error(error.stdout || error.message, { cause: error }) })

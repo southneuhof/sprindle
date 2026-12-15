@@ -1,124 +1,15 @@
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { z } from 'zod'
-import { isEntity, type Entity } from './entity.js'
+import { compileManifest, recordSchema, writeContract, type Endpoint, type FileRouteManifest, type Resource } from './manifest.js'
 import { HttpError, isHttpError, isZodError, notFound, toErrorEnvelope, validationError, zodErrorIssues } from './errors.js'
-import {
-  compareRoutePaths, httpMethods, isPathParameter, isRouteDefinition, isScopeDefinition, isStaticSegment,
-  resolveListQuery, resolveResponse, runAfter, runAuthorize, runBefore, runError, runValidate,
-} from './routes.js'
+import { isBodylessStatus, resolveListQuery, resolveResponse } from './routes.js'
 import type {
-  CreateState, DataWriteHook, DetailState, HttpMethod, ListState, RequestArgs, ResourceAdapter, ResourceOperations,
-  RuntimeArgs, RuntimePipeline, RuntimeRoute, RuntimeScope, RuntimeScopeConfig, ScopeReadConfig, UpdateState,
+  CreateState, DataWriteHook, DetailState, ListState, RequestArgs, ResourceAdapter, ResourceOperations,
+  RuntimeArgs, RuntimePipeline, RuntimeRoute, RuntimeScope, UpdateState, ValidationIssue,
 } from './routes.js'
 
-export interface FileRouteManifestEntry {
-  httpPath: string
-  sourcePath: string
-  scopes: readonly unknown[]
-  handlers: Record<string, unknown>
-}
-
-export type FileRouteManifest = readonly FileRouteManifestEntry[]
-
-interface Resource {
-  entity: Entity
-  source?: ResourceOperations
-  read?: ScopeReadConfig
-  enrich?: RuntimeScopeConfig['enrich']
-  adapterScope: object
-}
-
-interface Endpoint {
-  sourcePath: string
-  scopes: RuntimeScopeConfig[]
-  resource?: Resource
-  route: RuntimeRoute
-  param?: string
-}
-
-interface PathGroup {
-  httpPath: string
-  parameters: string[]
-  methods: Map<HttpMethod, Endpoint>
-  sourcePath: string
-}
-
-const resourceMethods = {
-  list: 'GET',
-  detail: 'GET',
-  create: 'POST',
-  update: 'PATCH',
-  delete: 'DELETE',
-} satisfies Record<Exclude<RuntimeRoute['kind'], 'route'>, HttpMethod>
-
-export function compileManifest(manifest: FileRouteManifest) {
-  const groups = new Map<string, PathGroup>()
-  for (const entry of manifest) {
-    const { sourcePath } = entry
-    const httpPath = entry.httpPath.replace(/\/+$/, '') || '/'
-    if (!entry.httpPath.startsWith('/')) throw new Error(`${sourcePath}: invalid route path "${entry.httpPath}".`)
-    const segments = httpPath === '/' ? [] : httpPath.slice(1).split('/')
-    const parameters: string[] = []
-    for (const segment of segments) {
-      if (segment.startsWith(':') && isPathParameter(segment.slice(1))) {
-        parameters.push(segment.slice(1))
-      } else if (!isStaticSegment(segment)) {
-        throw new Error(`${sourcePath}: invalid path segment "${segment}".`)
-      }
-    }
-    if (new Set(parameters).size !== parameters.length) throw new Error(`${sourcePath}: duplicate path parameter.`)
-
-    const scopes: RuntimeScopeConfig[] = []
-    let resource: Resource | undefined
-    for (const scope of entry.scopes) {
-      if (!isScopeDefinition(scope)) throw new Error(`${sourcePath}: invalid scope definition.`)
-      const config = scope.config
-      scopes.push(config)
-      if (config.entity !== undefined) {
-        if (!isEntity(config.entity)) throw new Error(`${sourcePath}: use defineEntity in the entity scope.`)
-        resource = { entity: config.entity, source: config.source, read: config.read, enrich: config.enrich, adapterScope: scope }
-      } else if (config.read || config.source || config.enrich) {
-        if (!resource) throw new Error(`${sourcePath}: read, source, and enrich require an entity scope.`)
-        resource = {
-          entity: resource.entity,
-          source: config.source ?? resource.source,
-          read: config.read ?? resource.read,
-          enrich: config.enrich ?? resource.enrich,
-          adapterScope: config.read || config.source ? scope : resource.adapterScope,
-        }
-      }
-    }
-
-    const key = segments.map((segment) => segment.startsWith(':') ? ':' : segment).join('/')
-    const group = groups.get(key) ?? { httpPath, parameters, methods: new Map<HttpMethod, Endpoint>(), sourcePath }
-    if (group.httpPath !== httpPath) {
-      throw new Error(`${sourcePath}: parameter names for ${httpPath} conflict with ${group.sourcePath}.`)
-    }
-    for (const method of httpMethods) {
-      if (!Object.hasOwn(entry.handlers, method)) continue
-      const route = entry.handlers[method]
-      if (!isRouteDefinition(route)) throw new Error(`${sourcePath}: ${method} must use a Sprindle route helper.`)
-      const previous = group.methods.get(method)
-      if (previous) throw new Error(`${sourcePath}: duplicate ${method} ${httpPath}; also ${previous.sourcePath}.`)
-      if (route.kind !== 'route') {
-        if (resourceMethods[route.kind] !== method) throw new Error(`${sourcePath}: ${route.kind} cannot be exported as ${method}.`)
-        if (!resource) throw new Error(`${sourcePath}: ${route.kind} needs an entity scope.`)
-        if ((route.kind === 'create' || route.kind === 'update') && !resource.entity.schemas[route.kind]) {
-          throw new Error(`${sourcePath}: ${route.kind} needs a write schema for "${resource.entity.name}".`)
-        }
-      }
-      let param: string | undefined
-      if (route.kind === 'detail' || route.kind === 'update' || route.kind === 'delete') {
-        param = route.config.param ?? 'id'
-        if (!parameters.includes(param)) throw new Error(`${sourcePath}: ${route.kind} needs parameter "${param}".`)
-      }
-      group.methods.set(method, { sourcePath, scopes, resource, route, param })
-    }
-    groups.set(key, group)
-  }
-  return [...groups.values()].filter(({ methods }) => methods.size).sort((a, b) => compareRoutePaths(a.httpPath, b.httpPath))
-}
+export { compileManifest, type FileRouteManifest, type FileRouteManifestEntry } from './manifest.js'
 
 export interface Logger {
   info: (object: object, message?: string) => void
@@ -166,18 +57,22 @@ export function installSprindle<TApp extends Hono<any, any>>(
       await next()
     })
   }
-  for (const group of groups) {
-    const { httpPath, methods, parameters } = group
+  for (const { httpPath, methods, parameters } of groups) {
+    function handlers(endpoint: Endpoint) {
+      const { route } = endpoint
+      const middleware = route.kind === 'route' ? route.config.middleware ?? [] : []
+      return [...middleware, requestHandler(endpoint, parameters, options, operations)]
+    }
+
     const head = methods.get('HEAD')
     if (head) {
-      const middleware = [...endpointMiddleware(head), requestHandler(head, parameters, options, operations)]
-      app.on(['GET'], [httpPath], ...middleware.map((handler): MiddlewareHandler =>
+      app.on(['GET'], [httpPath], ...handlers(head).map((handler): MiddlewareHandler =>
         (c, next) => c.req.method === 'HEAD' ? handler(c, next) : next(),
       ))
     }
     for (const [method, endpoint] of methods) {
       if (method === 'HEAD') continue
-      app.on([method], [httpPath], ...endpointMiddleware(endpoint), requestHandler(endpoint, parameters, options, operations))
+      app.on([method], [httpPath], ...handlers(endpoint))
     }
   }
   for (const { httpPath, methods } of groups) {
@@ -191,10 +86,6 @@ export function installSprindle<TApp extends Hono<any, any>>(
     app.all(httpPath, (c) => c.json({ error: 'method_not_allowed' }, 405, { Allow: allow }))
   }
   return app
-}
-
-function endpointMiddleware({ route }: Endpoint) {
-  return route.kind === 'route' ? route.config.middleware ?? [] : []
 }
 
 type BaseArgs = RequestArgs<RuntimeScope>
@@ -223,6 +114,63 @@ async function jsonBody(c: Context): Promise<unknown> {
   }
 }
 
+function listParser(route: Extract<RuntimeRoute, { kind: 'list' }>, read: Resource['read']) {
+  const { schemas, defaults } = resolveListQuery(route.config.query, read?.query)
+  const [base, extra] = schemas
+  const fields = new Set(schemas.flatMap((schema) => schema instanceof z.ZodObject ? Object.keys(schema.shape) : []))
+
+  function parse<T>(schema: z.ZodType<T>, raw: Record<string, string>) {
+    const input = schema instanceof z.ZodObject && schema.def.catchall instanceof z.ZodNever
+      ? Object.fromEntries(Object.entries(raw).filter(([key]) => !fields.has(key) || Object.hasOwn(schema.shape, key)))
+      : raw
+    return parseInput(schema, input)
+  }
+
+  return async (requested: Record<string, string>) => {
+    const order = requested.sort === undefined && defaults?.sort === undefined ? read?.defaultSort?.order : undefined
+    const raw: Record<string, string> = { ...(order === undefined ? {} : { order }), ...defaults, ...requested }
+    const query = await parse(base, raw)
+    if (!extra) return query
+
+    const additions = Object.entries(await parse(extra, raw)).filter(([key, value]) =>
+      !Object.hasOwn(query, key) || value !== raw[key] || (extra instanceof z.ZodObject && Object.hasOwn(extra.shape, key)),
+    )
+    return { ...query, ...Object.fromEntries(additions) }
+  }
+}
+
+function hooks<T extends (args: never) => unknown>(value: T | readonly T[] = []) {
+  return typeof value === 'function' ? [value] : value
+}
+
+function normalizeIssues(issues: ValidationIssue | readonly ValidationIssue[]) {
+  return [issues].flat().map((issue) => typeof issue === 'string' ? { path: [], message: issue } : issue)
+}
+
+async function runBefore(pipeline: RuntimePipeline, args: RuntimeArgs, resource: boolean) {
+  const { state } = args
+  for (const hook of hooks(pipeline.before)) {
+    const patch = await hook(args)
+    if (!patch) continue
+    const next = { ...patch }
+    if (resource && 'where' in state && Array.isArray(state.where) && 'where' in next) {
+      next.where = next.where == null ? state.where : [...state.where, ...[next.where].flat()]
+    }
+    if (resource && 'values' in state && 'values' in next) {
+      next.values = Object.assign({}, state.values, next.values)
+    }
+    Object.assign(state, next)
+  }
+}
+
+async function runAuthorize(pipeline: RuntimePipeline, args: BaseArgs) {
+  for (const hook of hooks(pipeline.authorize)) {
+    const result = await hook(args)
+    if (result instanceof Response) return result
+    if (result) throw new HttpError(403, 'forbidden', { issues: normalizeIssues(result) })
+  }
+}
+
 function requestHandler(
   endpoint: Endpoint,
   parameters: string[],
@@ -231,8 +179,7 @@ function requestHandler(
 ) {
   const { route, resource } = endpoint
   const source = resource && operations.get(resource.adapterScope)
-  const listQuery = route.kind === 'list' ? resolveListQuery(route.config.query, resource?.read?.query) : undefined
-  const listFields = new Set(listQuery?.schemas.flatMap((schema) => schema instanceof z.ZodObject ? Object.keys(schema.shape) : []))
+  const parseList = route.kind === 'list' ? listParser(route, resource?.read) : undefined
   const { status } = resolveResponse(route)
 
   return async (c: Context) => {
@@ -271,40 +218,19 @@ function requestHandler(
       const denied = await runAuthorize(route.config, args)
       if (denied) return denied
 
+      const write = writeContract(route, resource)
       if (route.kind === 'route') {
         const { config } = route
         if (config.params) Object.assign(params, await parseInput(config.params, params))
         if (config.input) parsed.input = await parseInput(config.input, await jsonBody(c))
         if (config.query) parsed.query = await parseInput(config.query, c.req.query())
         state = await config.state?.({ ...args, ...parsed }) ?? {}
-      } else if (listQuery) {
-        const requested = c.req.query()
-        const defaultOrder = requested.sort === undefined && listQuery.defaults?.sort === undefined
-          ? resource?.read?.defaultSort?.order
-          : undefined
-        const raw: Record<string, string> = {
-          ...(defaultOrder === undefined ? {} : { order: defaultOrder }),
-          ...listQuery.defaults,
-          ...requested,
-        }
-        const [first, ...rest] = listQuery.schemas
-        const inputFor = (schema: z.ZodType) => schema instanceof z.ZodObject && schema.def.catchall instanceof z.ZodNever
-          ? Object.fromEntries(Object.entries(raw).filter(([key]) => !listFields.has(key) || Object.hasOwn(schema.shape, key)))
-          : raw
-        let query = await parseInput(first, inputFor(first))
-        for (const schema of rest) {
-          const additions = await parseInput(schema, inputFor(schema))
-          const fields = Object.entries(additions).filter(([key, value]) =>
-            !Object.hasOwn(query, key) || value !== raw[key] || (schema instanceof z.ZodObject && Object.hasOwn(schema.shape, key)),
-          )
-          query = { ...query, ...Object.fromEntries(fields) }
-        }
-        state = { query, where: [] } satisfies ListState
-      } else if (route.kind === 'create' || route.kind === 'update') {
-        const entity = resource!.entity
-        const operation = route.kind
-        const input = await parseInput(entity.schemas[operation]!, await jsonBody(c))
-        const values = await options.dataWrite?.({ c, entity, context: args.context, identity: args.identity, operation }) ?? {}
+      } else if (parseList) {
+        state = { query: await parseList(c.req.query()), where: [] } satisfies ListState
+      } else if (write) {
+        const { input: schema, operation } = write
+        const input = await parseInput(schema!, await jsonBody(c))
+        const values = await options.dataWrite?.({ c, entity: resource!.entity, context: args.context, identity: args.identity, operation }) ?? {}
         state = operation === 'create' ? { input, values } : { id: params[endpoint.param!], input, values, where: [] }
       } else {
         state = { id: params[endpoint.param!], where: [] }
@@ -316,24 +242,34 @@ function requestHandler(
         await runBefore(layer.pipeline, layerArgs(layer.args), route.kind !== 'route')
       }
       for (const layer of entered) {
-        await runValidate(layer.pipeline, layerArgs(layer.args))
+        const args = layerArgs(layer.args)
+        for (const validate of hooks(layer.pipeline.validate)) {
+          const issues = await validate(args)
+          if (issues) throw validationError(normalizeIssues(issues))
+        }
       }
 
       const complete = layerArgs(args)
-      let response = route.kind === 'route'
-        ? toResponse(c, await route.config.action(complete), status)
-        : await runResource(route, complete, source, resource!, enrichment ?? args, status)
+      const result = route.kind === 'route'
+        ? await route.config.action(complete)
+        : await runResource(route, complete, source, resource!, enrichment ?? args)
+      let response = toResponse(c, result, status)
       for (const layer of [...entered].reverse()) {
-        response = await runAfter(layer.pipeline, layerArgs(layer.args), response)
+        const args = layerArgs(layer.args)
+        for (const after of hooks(layer.pipeline.after)) {
+          response = await after({ ...args, response }) ?? response
+        }
       }
       return response
     } catch (cause) {
       let error = cause
-      for (let index = entered.length - 1; index >= 0; index--) {
-        const layer = entered[index]
+      for (const layer of [...entered].reverse()) {
         try {
-          const response = await runError(layer.pipeline, { ...layer.args, ...parsed, state, error })
-          if (response) return response
+          const args = { ...layer.args, ...parsed, state, error }
+          for (const handle of hooks(layer.pipeline.error)) {
+            const response = await handle(args)
+            if (response) return response
+          }
         } catch (hookError) {
           error = hookError
         }
@@ -346,7 +282,7 @@ function requestHandler(
 
 function toResponse(c: Context, value: unknown, status: number) {
   if (value instanceof Response) return value
-  if (status === 204 || status === 205 || status === 304) return c.body(null, status)
+  if (isBodylessStatus(status)) return c.body(null, status)
   return c.json(value as object, status as ContentfulStatusCode)
 }
 
@@ -354,13 +290,12 @@ async function runResource(
   route: Exclude<RuntimeRoute, { kind: 'route' }>,
   args: RuntimeArgs,
   source: ResourceOperations | undefined,
-  { entity, enrich }: Resource,
+  resource: Resource,
   enrichment: BaseArgs,
-  status: number,
 ) {
-  const { c, state } = args
-
-  const select = enrich?.schema ?? entity.schemas.select
+  const { state } = args
+  const { enrich } = resource
+  const select = recordSchema(resource)
 
   async function project(record: unknown) {
     if (!enrich) return record
@@ -386,12 +321,12 @@ async function runResource(
     const records = await Promise.all(result.data.map(project))
     const enriched = await enrichList?.(records, args) ?? records
     const data = await Promise.all(enriched.map(parseRecord))
-    return toResponse(c, { data, meta: { page, pageSize, total: result.total }, ...(result.context ? { context: result.context } : {}) }, status)
+    return { data, meta: { page, pageSize, total: result.total }, ...(result.context ? { context: result.context } : {}) }
   }
   if (route.kind === 'delete') {
     const { run } = route.config
     if ((run ? await run(args) : await source!.delete(state as DetailState)) === false) throw notFound()
-    return toResponse(c, { ok: true }, status)
+    return { ok: true }
   }
 
   const { run, enrich: enrichRecord } = route.config
@@ -403,7 +338,7 @@ async function runResource(
   if (record == null && route.kind !== 'create') throw notFound()
   const projected = await project(record)
   const data = await parseRecord(await enrichRecord?.(projected, args) ?? projected)
-  return toResponse(c, { data }, status)
+  return { data }
 }
 
 function httpErrorResponse(c: Context, error: HttpError) {

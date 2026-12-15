@@ -175,7 +175,10 @@ test('enriches with the declaring scope before applying route enrichment', async
       return { ...record, label: `${context.region}/${await identity()}` }
     } },
   })
-  const child = defineScope({ context: () => ({ region: 'south' }), identity: () => 'child' })
+  const child = defineScope({
+    context: () => ({ region: 'south' }), identity: () => 'child',
+    source: { ...source, async detail({ id }) { return { id, name: 'Child' } } },
+  })
   type Scope = ScopeView<{ region: string }, typeof entity, typeof enriched, string>
   const enriched = defineEntity('public-widget', { table: {}, schemas: { ...entity.schemas, select } })
   const GET = forScope<Scope>().detail({
@@ -183,8 +186,12 @@ test('enriches with the declaring scope before applying route enrichment', async
       return { ...record, label: `${record.label}/${context.region}/${await identity()}` }
     },
   })
-  const app = install([endpoint('/widgets/:id', { GET }, [parent, child])])
-  await response(app.request('/widgets/w1'), 200, { data: { ...widget, label: { text: 'north/parent/south/child' } } })
+  const app = install([
+    endpoint('/parent/:id', { GET: detail() }, [parent]),
+    endpoint('/widgets/:id', { GET }, [parent, child]),
+  ])
+  await response(app.request('/parent/w1'), 200, { data: { ...widget, label: { text: 'north/parent' } } })
+  await response(app.request('/widgets/w1'), 200, { data: { id: 'w1', name: 'Child', label: { text: 'north/parent/south/child' } } })
 })
 
 test('classifies invalid request data as 400 and rejected enrichment output as 500', async () => {
@@ -314,16 +321,15 @@ const invalidManifests = [
   [[endpoint('/widgets', { GET: detail() }, [resource])], /needs parameter "id"/],
 ] as const
 
-test.each(invalidManifests)('rejects invalid manifest %#: %j', async (entries, error) => {
-  expect(() => compileManifest([valid, ...entries])).toThrow(error)
-  const app = new Hono()
-  expect(() => installSprindle(app, [valid, ...entries])).toThrow(error)
-  expect((await app.request(valid.httpPath)).status).toBe(404)
+test.each(invalidManifests)('rejects invalid manifest %#: %j', (entries, error) => {
+  expect(() => compileManifest(entries)).toThrow(error)
 })
 
-test('rejects a missing adapter or source before mounting any route', async () => {
+test.each([
+  [valid, /duplicate GET/],
+  [endpoint('/widgets', { GET: list() }, [defineScope({ entity })]), /needs a resource source or adapter/],
+] as const)('rejects invalid installations before mounting any route (%#)', async (entry, error) => {
   const app = new Hono()
-  const entry = endpoint('/widgets', { GET: list() }, [defineScope({ entity })])
-  expect(() => installSprindle(app, [valid, entry])).toThrow(/needs a resource source or adapter/)
+  expect(() => installSprindle(app, [valid, entry])).toThrow(error)
   expect((await app.request(valid.httpPath)).status).toBe(404)
 })

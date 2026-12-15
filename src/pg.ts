@@ -62,13 +62,13 @@ export function pgResource(db: PgDb | (() => PgDb), entity: Entity, read: ScopeR
   const getDb = typeof db === 'function' ? db : () => db
   const table = entity.table as PgTable
   const columns = getTableColumns(table)
-  const entries = Object.entries(columns)
-  const byName = new Map(entries.map(([, column]) => [column.name, column]))
+  const fields = Object.values(columns)
+  const byName = new Map(fields.map((column) => [column.name, column]))
   const declaredPrimary = getTableConfig(table).primaryKeys[0]?.columns.map(({ name }) => byName.get(name)!)
-  const inlinePrimary = entries.filter(([, column]) => column.primary).map(([, column]) => column)
+  const inlinePrimary = fields.filter((column) => column.primary)
   const primary = declaredPrimary ?? (inlinePrimary.length ? inlinePrimary : columns.id ? [columns.id] : [])
   const [key] = primary
-  const searchable = read.searchColumns ?? entries.filter(([, column]) => column.dataType.startsWith('string')).map(([, column]) => column)
+  const searchable = read.searchColumns ?? fields.filter((column) => column.dataType.startsWith('string'))
   const tieBreak = [...new Set([...(read.tieBreak ?? []), ...primary])]
   const queryShape = read.query instanceof z.ZodObject ? read.query.shape : undefined
   const findColumn = (name: string) => Object.hasOwn(columns, name) ? columns[name] : undefined
