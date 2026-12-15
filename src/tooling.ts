@@ -1,9 +1,6 @@
-import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
-import type { Stats } from 'node:fs'
-import { mkdir, readdir, readFile, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { watch } from 'node:fs'
+import { mkdir, readdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { watch } from 'chokidar'
 import type { OpenApiDocument } from './openapi.js'
 import { compareRoutePaths, isPathParameter, isStaticSegment, pathParameters } from './manifest.js'
 
@@ -16,37 +13,23 @@ interface RouteDirectory {
   serverPath?: string
 }
 
-function hasCode(error: unknown, code: string) {
-  return error instanceof Error && 'code' in error && error.code === code
+const hasCode = (error: unknown, code: string) => error instanceof Error && 'code' in error && error.code === code
+const optional = async <T>(read: () => Promise<T>) => {
+  try { return await read() } catch (error) { if (!hasCode(error, 'ENOENT')) throw error }
 }
-
-async function optional<T>(read: () => Promise<T>) {
-  try {
-    return await read()
-  } catch (error) {
-    if (!hasCode(error, 'ENOENT')) throw error
-  }
-}
-
-function ignoredDirectory(name: string) {
-  return name.startsWith('.') || name === 'node_modules' || name === '__tests__'
-}
+const ignoredDirectory = (name: string) => name.startsWith('.') || name === 'node_modules' || name === '__tests__'
 
 function routeSegment(name: string, directory: string) {
   if (/^\([^()[\]/]+\)$/.test(name)) return ''
-  if (name.startsWith('[') && name.endsWith(']') && isPathParameter(name.slice(1, -1))) {
-    return `:${name.slice(1, -1)}`
-  }
+  if (name.startsWith('[') && name.endsWith(']') && isPathParameter(name.slice(1, -1))) return `:${name.slice(1, -1)}`
   if (/[()[\]]/.test(name) || !isStaticSegment(name)) throw new Error(`${directory}: invalid route segment "${name}".`)
   return name
 }
 
 async function discoverRoutes(routesDir: string): Promise<RouteDirectory[]> {
   const discovered: RouteDirectory[] = []
-
   async function walk(dir: string, segments: readonly string[], parentScopes: readonly string[]) {
-    const entries = await optional(() => readdir(dir, { withFileTypes: true })) ?? []
-    entries.sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name))
+    const entries = (await optional(() => readdir(dir, { withFileTypes: true })) ?? []).sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name))
     const files = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name))
     const scopePath = files.has('+scope.ts') ? join(dir, '+scope.ts') : undefined
     const serverPath = files.has('+server.ts') ? join(dir, '+server.ts') : undefined
@@ -68,22 +51,15 @@ async function discoverRoutes(routesDir: string): Promise<RouteDirectory[]> {
       await walk(child, segment ? [...segments, segment] : segments, scopes)
     }
   }
-
   await walk(routesDir, [], [])
   return discovered.sort((a, b) => compareRoutePaths(a.httpPath, b.httpPath))
 }
 
-interface GenerateOptions {
-  root: string
-  routesDir: string
-  outDir?: string
-}
+interface GenerateOptions { root: string; routesDir: string; outDir?: string }
 
 function projectRelativeRoutes(root: string, routesDir: string) {
   const path = relative(root, resolve(root, routesDir))
-  if (path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path)) {
-    throw new Error(`"${routesDir}" is outside the project root.`)
-  }
+  if (path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path)) throw new Error(`"${routesDir}" is outside the project root.`)
   return path
 }
 
@@ -95,21 +71,13 @@ function importPath(from: string, to: string) {
 async function writeChanged(path: string, content: string) {
   if (await optional(() => readFile(path, 'utf8')) === content) return
   await mkdir(dirname(path), { recursive: true })
-  const temp = `${path}.${randomUUID()}.tmp`
-  try {
-    await writeFile(temp, content)
-    await rename(temp, path)
-  } catch (error) {
-    await optional(() => unlink(temp))
-    throw error
-  }
+  await writeFile(path, content)
 }
 
-export function writeOpenApiFile(filePath: string, document: OpenApiDocument) {
-  return writeChanged(filePath, `${JSON.stringify(document, null, 2)}\n`)
-}
+export const writeOpenApiFile = (filePath: string, document: OpenApiDocument) =>
+  writeChanged(filePath, `${JSON.stringify(document, null, 2)}\n`)
 
-async function removeStaleTypes(dir: string, expected: ReadonlySet<string>) {
+async function removeStaleTypes(dir: string, expected: ReadonlySet<string>): Promise<boolean> {
   const entries = await optional(() => readdir(dir, { withFileTypes: true }))
   if (!entries) return true
   let empty = true
@@ -124,23 +92,13 @@ async function removeStaleTypes(dir: string, expected: ReadonlySet<string>) {
     }
   }
   if (!empty) return false
-  try {
-    await optional(() => rmdir(dir))
-  } catch (error) {
-    if (hasCode(error, 'ENOTEMPTY')) return false
-    throw error
-  }
+  try { await optional(() => rmdir(dir)) } catch (error) { if (hasCode(error, 'ENOTEMPTY')) return false; throw error }
   return true
 }
 
-function scopeChain(scopes: readonly string[]) {
-  return scopes.reduce((parent, scope) => `MergeScopes<${parent}, typeof ${scope}>`, 'ScopeView')
-}
-
-function declaration(path: string, directory: RouteDirectory) {
-  const { scopes, hasScope, parameters } = directory
+function declaration(path: string, { scopes, hasScope, parameters }: RouteDirectory) {
   const names = scopes.map((_, index) => `scope${index}`)
-  const parent = scopeChain(hasScope ? names.slice(0, -1) : names)
+  const parent = (hasScope ? names.slice(0, -1) : names).reduce((acc, scope) => `MergeScopes<${acc}, typeof ${scope}>`, 'ScopeView')
   return [
     "import type { MergeScopes, RouteArgs as SprindleRouteArgs, ScopeView, WithParams } from '@southneuhof/sprindle'",
     ...scopes.map((scope, index) => `import type ${names[index]} from ${importPath(path, scope)}`),
@@ -157,62 +115,46 @@ function declaration(path: string, directory: RouteDirectory) {
 export async function generateRoutes({ root, routesDir, outDir = '.sprindle' }: GenerateOptions) {
   const project = resolve(root)
   const routePath = projectRelativeRoutes(project, routesDir)
-  const routes = join(project, routePath)
-  const directories = await discoverRoutes(routes)
+  const directories = await discoverRoutes(join(project, routePath))
   const output = resolve(project, outDir)
   const types = join(output, 'types')
   const manifest = join(output, 'routes.ts')
   const imports = new Map<string, string>()
-
-  function binding(path: string, type: 'scope' | 'server') {
-    const previous = imports.get(path)
-    if (previous) return previous
-    const name = `${type}${imports.size}`
-    imports.set(path, name)
+  const binding = (path: string, type: 'scope' | 'server') => {
+    let name = imports.get(path)
+    if (!name) { name = `${type}${imports.size}`; imports.set(path, name) }
     return name
   }
 
   const entries: string[] = []
   const expected = new Set<string>()
   for (const directory of directories) {
-    const { relativeDir, scopes, serverPath, httpPath } = directory
-    const path = join(types, routePath, relativeDir, '$types.d.ts')
+    const path = join(types, routePath, directory.relativeDir, '$types.d.ts')
     expected.add(path)
     await writeChanged(path, declaration(path, directory))
-    if (!serverPath) continue
+    if (!directory.serverPath) continue
     entries.push([
       '  {',
-      `    httpPath: ${JSON.stringify(httpPath)},`,
-      `    sourcePath: ${JSON.stringify(relative(project, serverPath).split(sep).join('/'))},`,
-      `    scopes: [${scopes.map((scope) => binding(scope, 'scope')).join(', ')}],`,
-      `    handlers: ${binding(serverPath, 'server')},`,
+      `    httpPath: ${JSON.stringify(directory.httpPath)},`,
+      `    sourcePath: ${JSON.stringify(relative(project, directory.serverPath).split(sep).join('/'))},`,
+      `    scopes: [${directory.scopes.map((scope) => binding(scope, 'scope')).join(', ')}],`,
+      `    handlers: ${binding(directory.serverPath, 'server')},`,
       '  },',
     ].join('\n'))
   }
 
   await writeChanged(manifest, [
-    "import type { InferRouteContract } from '@southneuhof/sprindle'",
-    ...[...imports].map(([path, name]) => {
-      const namespace = name.startsWith('server') ? '* as ' : ''
-      return `import ${namespace}${name} from ${importPath(manifest, path)}`
-    }),
+    ...[...imports].map(([path, name]) => `import ${name.startsWith('server') ? '* as ' : ''}${name} from ${importPath(manifest, path)}`),
     '',
     'export const manifest = [',
     ...entries,
     '] as const',
     '',
-    'export type RouteContract = InferRouteContract<typeof manifest>',
-    '',
   ].join('\n'))
   await removeStaleTypes(types, expected)
 }
 
-interface WatchOptions extends GenerateOptions {
-  onBuild?: () => void
-  onError?: (error: unknown) => void
-}
-
-export async function watchRoutes(options: WatchOptions) {
+export async function watchRoutes(options: GenerateOptions & { onBuild?: () => void; onError?: (error: unknown) => void }) {
   const routesDir = resolve(options.root, projectRelativeRoutes(options.root, options.routesDir))
   const { onBuild, onError = console.error } = options
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -220,49 +162,26 @@ export async function watchRoutes(options: WatchOptions) {
   let pending = false
   let closed = false
 
-  function build() {
+  const build = () => {
     if (closed || running || !pending) return
     pending = false
-    running = generateRoutes(options).then(onBuild).catch(onError).finally(() => {
-      running = undefined
-      build()
-    })
+    running = generateRoutes(options).then(onBuild).catch(onError).finally(() => { running = undefined; build() })
   }
 
-  const watcher = watch(routesDir, {
-    ignoreInitial: true,
-    followSymlinks: false,
-    ignored: (path: string, stats?: Stats) => {
-      const parts = relative(routesDir, path).split(sep).filter(Boolean)
-      return parts.some(ignoredDirectory) || Boolean(
-        stats?.isFile() && !['+scope.ts', '+server.ts'].includes(parts.at(-1) ?? ''),
-      )
-    },
-  })
-  watcher.on('all', () => {
+  await generateRoutes(options)
+  onBuild?.()
+  const watcher = watch(routesDir, { recursive: true }, (_event, filename) => {
+    if (filename && filename.split(sep).some(ignoredDirectory)) return
     clearTimeout(timer)
-    timer = setTimeout(() => {
-      pending = true
-      build()
-    }, 50)
+    timer = setTimeout(() => { pending = true; build() }, 50)
   })
   watcher.on('error', onError)
-  async function close() {
-    closed = true
-    clearTimeout(timer)
-    await watcher.close()
-    await running
+  return {
+    async close() {
+      closed = true
+      clearTimeout(timer)
+      watcher.close()
+      await running
+    },
   }
-
-  try {
-    await once(watcher, 'ready')
-    pending = true
-    build()
-    await running
-  } catch (error) {
-    await close()
-    throw error
-  }
-
-  return { close }
 }

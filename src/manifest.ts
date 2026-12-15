@@ -1,4 +1,4 @@
-import { isEntity, type Entity } from './entity.js'
+import type { Entity } from './entity.js'
 import { httpMethods, isRouteDefinition, isScopeDefinition } from './routes.js'
 import type { HttpMethod, ResourceOperations, RuntimeRoute, RuntimeScopeConfig, ScopeReadConfig } from './routes.js'
 
@@ -34,16 +34,18 @@ interface PathGroup {
   sourcePath: string
 }
 
-const resourceMethods = {
-  list: 'GET',
-  detail: 'GET',
-  create: 'POST',
-  update: 'PATCH',
-  delete: 'DELETE',
-} satisfies Record<Exclude<RuntimeRoute['kind'], 'route'>, HttpMethod>
+const resourceDescriptors: Record<Exclude<RuntimeRoute['kind'], 'route'>, { method: HttpMethod; hasParam?: true; write?: 'create' | 'update' }> = {
+  list: { method: 'GET' },
+  detail: { method: 'GET', hasParam: true },
+  create: { method: 'POST', write: 'create' },
+  update: { method: 'PATCH', hasParam: true, write: 'update' },
+  delete: { method: 'DELETE', hasParam: true },
+}
 
 export function writeContract({ kind }: RuntimeRoute, resource?: Resource) {
-  if (kind === 'create' || kind === 'update') return { operation: kind, input: resource?.entity.schemas[kind] }
+  if (kind === 'route') return undefined
+  const operation = resourceDescriptors[kind].write
+  return operation ? { operation, input: resource?.entity.schemas[operation] } : undefined
 }
 
 export function recordSchema(resource: Resource) {
@@ -53,11 +55,8 @@ export function recordSchema(resource: Resource) {
 export function pathParameters(segments: readonly string[], sourcePath: string) {
   const parameters: string[] = []
   for (const segment of segments) {
-    if (segment.startsWith(':') && isPathParameter(segment.slice(1))) {
-      parameters.push(segment.slice(1))
-    } else if (!isStaticSegment(segment)) {
-      throw new Error(`${sourcePath}: invalid path segment "${segment}".`)
-    }
+    if (segment.startsWith(':') && isPathParameter(segment.slice(1))) parameters.push(segment.slice(1))
+    else if (!isStaticSegment(segment)) throw new Error(`${sourcePath}: invalid path segment "${segment}".`)
   }
   if (new Set(parameters).size !== parameters.length) throw new Error(`${sourcePath}: duplicate path parameter.`)
   return parameters
@@ -68,10 +67,9 @@ function resolveScopes({ scopes: definitions, sourcePath }: FileRouteManifestEnt
   let resource: Resource | undefined
   for (const scope of definitions) {
     if (!isScopeDefinition(scope)) throw new Error(`${sourcePath}: invalid scope definition.`)
-    const config = scope.config
+    const { config } = scope
     scopes.push(config)
     if (config.entity !== undefined) {
-      if (!isEntity(config.entity)) throw new Error(`${sourcePath}: use defineEntity in the entity scope.`)
       resource = { entity: config.entity, source: config.source, read: config.read, enrich: config.enrich, adapterScope: scope }
     } else if (config.read || config.source || config.enrich) {
       if (!resource) throw new Error(`${sourcePath}: read, source, and enrich require an entity scope.`)
@@ -95,27 +93,25 @@ export function compileManifest(manifest: FileRouteManifest) {
     const { scopes, resource } = resolveScopes(entry)
     const key = segments.map((segment) => segment.startsWith(':') ? ':' : segment).join('/')
     const group = groups.get(key) ?? { httpPath, parameters, methods: new Map<HttpMethod, Endpoint>(), sourcePath }
-    if (group.httpPath !== httpPath) {
-      throw new Error(`${sourcePath}: parameter names for ${httpPath} conflict with ${group.sourcePath}.`)
-    }
+    if (group.httpPath !== httpPath) throw new Error(`${sourcePath}: parameter names for ${httpPath} conflict with ${group.sourcePath}.`)
     for (const method of httpMethods) {
       if (!Object.hasOwn(entry.handlers, method)) continue
       const route = entry.handlers[method]
       if (!isRouteDefinition(route)) throw new Error(`${sourcePath}: ${method} must use a Sprindle route helper.`)
       const previous = group.methods.get(method)
       if (previous) throw new Error(`${sourcePath}: duplicate ${method} ${httpPath}; also ${previous.sourcePath}.`)
+      let param: string | undefined
       if (route.kind !== 'route') {
-        if (resourceMethods[route.kind] !== method) throw new Error(`${sourcePath}: ${route.kind} cannot be exported as ${method}.`)
+        const descriptor = resourceDescriptors[route.kind]
+        if (descriptor.method !== method) throw new Error(`${sourcePath}: ${route.kind} cannot be exported as ${method}.`)
         if (!resource) throw new Error(`${sourcePath}: ${route.kind} needs an entity scope.`)
-        const write = writeContract(route, resource)
-        if (write && !write.input) {
+        if (descriptor.write && !resource.entity.schemas[descriptor.write]) {
           throw new Error(`${sourcePath}: ${route.kind} needs a write schema for "${resource.entity.name}".`)
         }
-      }
-      let param: string | undefined
-      if (route.kind === 'detail' || route.kind === 'update' || route.kind === 'delete') {
-        param = route.config.param ?? 'id'
-        if (!parameters.includes(param)) throw new Error(`${sourcePath}: ${route.kind} needs parameter "${param}".`)
+        if (descriptor.hasParam) {
+          param = (route.config as { param?: string }).param ?? 'id'
+          if (!parameters.includes(param)) throw new Error(`${sourcePath}: ${route.kind} needs parameter "${param}".`)
+        }
       }
       group.methods.set(method, { sourcePath, scopes, resource, route, param })
     }
@@ -124,13 +120,8 @@ export function compileManifest(manifest: FileRouteManifest) {
   return [...groups.values()].filter(({ methods }) => methods.size).sort((a, b) => compareRoutePaths(a.httpPath, b.httpPath))
 }
 
-export function isPathParameter(name: string) {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
-}
-
-export function isStaticSegment(segment: string) {
-  return /^[^/:*{}[\]?#\\]+$/.test(segment) && segment !== '.' && segment !== '..'
-}
+export const isPathParameter = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+export const isStaticSegment = (segment: string) => /^[^/:*{}[\]?#\\]+$/.test(segment) && segment !== '.' && segment !== '..'
 
 export function compareRoutePaths(left: string, right: string) {
   const a = left.split('/')
