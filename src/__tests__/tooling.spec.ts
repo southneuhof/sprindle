@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, expect, test } from 'vitest'
-import { generateRoutes } from '../tooling.js'
+import { generateRoutes, watchRoutes } from '../tooling.js'
 
 const packageDir = fileURLToPath(new URL('../..', import.meta.url))
 const routesDir = 'src/routes'
@@ -105,4 +105,26 @@ test('rejects a route directory outside the project root and removes stale decla
   await generateRoutes({ root, routesDir })
   await expect(access(dirname(stale))).rejects.toMatchObject({ code: 'ENOENT' })
   await access(join(root, typeFile('kept')))
+})
+
+test('watchRoutes regenerates when a nested route is added and stops after close', async () => {
+  await routeFile('initial/+server.ts', 'export {}')
+  let builds = 0
+  let resolveNext: (() => void) | undefined
+  const nextBuild = () => new Promise<void>((resolve) => { resolveNext = resolve })
+  const watcher = await watchRoutes({ root, routesDir, onBuild: () => { builds += 1; resolveNext?.(); resolveNext = undefined } })
+  try {
+    expect(builds).toBe(1)
+    const built = nextBuild()
+    await routeFile('nested/added/+server.ts', 'export {}')
+    await built
+    const manifest = await readFile(join(root, '.sprindle/routes.ts'), 'utf8')
+    expect(manifest).toContain('nested/added/+server')
+  } finally {
+    await watcher.close()
+  }
+  const countAfterClose = builds
+  await routeFile('after-close/+server.ts', 'export {}')
+  await new Promise((resolve) => setTimeout(resolve, 120))
+  expect(builds).toBe(countAfterClose)
 })

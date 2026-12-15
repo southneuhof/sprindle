@@ -168,8 +168,7 @@ export async function watchRoutes(options: GenerateOptions & { onBuild?: () => v
     running = generateRoutes(options).then(onBuild).catch(onError).finally(() => { running = undefined; build() })
   }
 
-  await generateRoutes(options)
-  onBuild?.()
+  await generateRoutes(options).then(onBuild, onError)
   const watcher = watch(routesDir, { recursive: true }, (_event, filename) => {
     if (filename && filename.split(sep).some(ignoredDirectory)) return
     clearTimeout(timer)
