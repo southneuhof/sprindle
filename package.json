@@ -14,11 +14,20 @@
     "sprindle-routes-dev": "./tooling/dev.mjs"
   },
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
-    "./entity": { "types": "./dist/entity.d.ts", "default": "./dist/entity.js" },
-    "./pg": { "types": "./dist/pg.d.ts", "default": "./dist/pg.js" },
-    "./hono": { "types": "./dist/hono.d.ts", "default": "./dist/hono.js" },
-    "./tooling": { "types": "./dist/tooling.d.ts", "default": "./dist/tooling.js" }
+    ".": "./src/index.ts",
+    "./entity": "./src/entity.ts",
+    "./pg": "./src/pg.ts",
+    "./hono": "./src/hono.ts",
+    "./tooling": "./src/tooling.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+      "./entity": { "types": "./dist/entity.d.ts", "default": "./dist/entity.js" },
+      "./pg": { "types": "./dist/pg.d.ts", "default": "./dist/pg.js" },
+      "./hono": { "types": "./dist/hono.d.ts", "default": "./dist/hono.js" },
+      "./tooling": { "types": "./dist/tooling.d.ts", "default": "./dist/tooling.js" }
+    }
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
