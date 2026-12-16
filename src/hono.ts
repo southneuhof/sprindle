@@ -254,11 +254,17 @@ async function runResource(
   enrichment: BaseArgs,
 ) {
   const { state } = args
+  const customResponse = resolveResponse(route).schema
   const select = recordSchema(resource)
   const project = async (record: unknown) => resource.enrich ? resource.enrich.run(record, enrichment) : record
   const parseRecord = async (record: unknown) => {
     const result = await select.safeParseAsync(record)
     if (!result.success) throw new Error(`Invalid output record for "${resource.entity.name}".`, { cause: result.error })
+    return result.data
+  }
+  const parseCustom = async (payload: unknown) => {
+    const result = await customResponse!.safeParseAsync(payload)
+    if (!result.success) throw new Error(`Invalid response payload for "${resource.entity.name}".`, { cause: result.error })
     return result.data
   }
 
@@ -268,9 +274,13 @@ async function runResource(
     const result = route.config.run ? await route.config.run(args) : await source!.list(listState)
     const records = await Promise.all(result.data.map(project))
     const enriched = await route.config.enrich?.(records, args) ?? records
+    const meta = { page, pageSize, total: result.total }
+    if (customResponse) {
+      return parseCustom({ data: enriched, meta, ...(result.context ? { context: result.context } : {}) })
+    }
     return {
       data: await Promise.all(enriched.map(parseRecord)),
-      meta: { page, pageSize, total: result.total },
+      meta,
       ...(result.context ? { context: result.context } : {}),
     }
   }
@@ -286,7 +296,8 @@ async function runResource(
     : await source!.detail(state as DetailState)
   if (record == null && route.kind !== 'create') throw notFound()
   const projected = await project(record)
-  return { data: await parseRecord(await route.config.enrich?.(projected, args) ?? projected) }
+  const finalRecord = await route.config.enrich?.(projected, args) ?? projected
+  return customResponse ? parseCustom({ data: finalRecord }) : { data: await parseRecord(finalRecord) }
 }
 
 const httpErrorResponse = (c: Context, error: HttpError) => c.json(toErrorEnvelope(error), error.status as ContentfulStatusCode)

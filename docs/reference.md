@@ -28,7 +28,7 @@ both types from `./$types`.
 requires `select` and the schemas for enabled writes. Use the install adapter,
 scope `source`, or route `run` for operations. Scope `enrich: { schema, run }`
 maps each record. Route `enrich` can change a record or list. Final parsing
-uses the public schema or entity select schema and rejects invalid records with 500.
+uses route `response`, scope `enrich.schema`, or entity select schema and rejects invalid output with 500.
 
 ## Request order
 

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { defineEntity } from '../entity.js'
 import { compileManifest, installSprindle, requestContext, sprindleNotFound, sprindleOnError } from '../hono.js'
 import type { FileRouteManifest, SprindleInstallOptions } from '../hono.js'
-import { authenticated, create, defineRoute, defineScope, deleteRoute, detail, forScope, list, listQuery, update } from '../routes.js'
+import { authenticated, create, defineRoute, defineScope, deleteRoute, detail, forScope, list, listMetaSchema, listQuery, update } from '../routes.js'
 import type { ResourceOperations, ScopeView } from '../routes.js'
 
 const name = z.object({ name: z.string() })
@@ -332,4 +332,46 @@ test.each([
   const app = new Hono()
   expect(() => installSprindle(app, [valid, entry])).toThrow(error)
   expect((await app.request(valid.httpPath)).status).toBe(404)
+})
+
+test('validates list and detail resource routes against their declared response schema', async () => {
+  const enrichedItem = row.extend({ totalUnits: z.number().int() })
+  const listResponse = z.object({
+    data: z.array(enrichedItem),
+    meta: listMetaSchema,
+    context: z.object({ grandTotal: z.number().int() }),
+  })
+  const detailResponse = z.object({ data: enrichedItem })
+  const app = install([
+    endpoint('/widgets/list', {
+      GET: list({
+        response: listResponse,
+        async run() {
+          return {
+            data: [{ ...storedWidget, totalUnits: 7 }],
+            total: 1,
+            context: { grandTotal: 7 },
+          }
+        },
+      }),
+    }, [resource]),
+    endpoint('/widgets/detail/:id', {
+      GET: detail({
+        response: detailResponse,
+        async run({ state }) {
+          return state.id === 'w1' ? { ...storedWidget, totalUnits: 7 } : { ...storedWidget }
+        },
+      }),
+    }, [resource]),
+  ])
+
+  await response(app.request('/widgets/list'), 200, {
+    data: [{ id: 'w1', name: 'Widget', totalUnits: 7 }],
+    meta: { page: 1, pageSize: 10, total: 1 },
+    context: { grandTotal: 7 },
+  })
+  await response(app.request('/widgets/detail/w1'), 200, {
+    data: { id: 'w1', name: 'Widget', totalUnits: 7 },
+  })
+  await response(app.request('/widgets/detail/missing-field'), 500, { error: 'internal_error' })
 })

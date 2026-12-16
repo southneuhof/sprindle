@@ -73,9 +73,9 @@ Generated from the public package exports. Run `pnpm run catalog:generate` to up
 - `compileManifest` `(manifest: FileRouteManifest)` ([src/manifest.ts#L85](src/manifest.ts#L85))
 - `consoleLogger` ([src/hono.ts#L20](src/hono.ts#L20))
 - `installSprindle` `(app: TApp, manifest: FileRouteManifest, options: SprindleInstallOptions = {})` ([src/hono.ts#L35](src/hono.ts#L35))
-- `requestContext` `()` ([src/hono.ts#L294](src/hono.ts#L294))
-- `sprindleNotFound` `(c: Context)` ([src/hono.ts#L310](src/hono.ts#L310))
-- `sprindleOnError` `(error: Error, c: Context)` ([src/hono.ts#L303](src/hono.ts#L303))
+- `requestContext` `()` ([src/hono.ts#L305](src/hono.ts#L305))
+- `sprindleNotFound` `(c: Context)` ([src/hono.ts#L321](src/hono.ts#L321))
+- `sprindleOnError` `(error: Error, c: Context)` ([src/hono.ts#L314](src/hono.ts#L314))
 
 ### Types
 
