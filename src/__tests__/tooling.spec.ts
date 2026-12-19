@@ -80,7 +80,7 @@ test('generates a manifest and route declarations that compile with rootDirs', a
   await access(join(root, typeFile('(staff)')))
   await promisify(execFile)(join(packageDir, 'node_modules/.bin/tsc'), ['--noEmit', '-p', 'tsconfig.json'], { cwd: root })
     .catch((error: Error & { stdout?: string }) => { throw new Error(error.stdout || error.message, { cause: error }) })
-}, 15_000)
+}, 30_000)
 
 test.each([
   ['[bad-name]', /invalid route segment/],

@@ -44,6 +44,6 @@
     "@types/node": "^24.0.0",
     "oxlint": "1.79.0",
     "typescript": "7.0.2",
-    "vitest": "^2.1.9"
+    "vitest": "^4.1.10"
   }
 }
