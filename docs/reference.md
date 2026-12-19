@@ -27,31 +27,47 @@ both types from `./$types`.
 `defineEntity(name, { table, schemas })` from `@southneuhof/sprindle/entity`
 requires `select` and the schemas for enabled writes. Use the install adapter,
 scope `source`, or route `run` for operations. Scope `enrich: { schema, run }`
-maps each record. Route `enrich` can change a record or list. Final parsing
-uses route `response`, scope `enrich.schema`, or entity select schema and rejects invalid output with 500.
+maps each record; `enrich: { schema, batch }` maps a batch of records once per
+request (`[record]` for single-record routes, skipped on empty lists). Route
+`enrich` can change a record or list. Final parsing uses route `response`,
+scope `enrich.schema`, or entity select schema and rejects invalid output with
+500.
 
 ## Request order
 
 1. Authorize install, scopes (after each context resolver), then route. Identity
    resolves once on first use. Use `authenticated()` as an authorization hook.
+   Every hook receives `route: { kind, meta, entity? }`.
 2. Parse input and query; set `state.values` from install `dataWrite` for writes.
-3. Run `before` then `validate`, each from install through parent, child, route.
+3. Run `around` onion hooks from install through parent, child, route wrapping
+   steps 4 and 5.
+4. Run `before` then `validate`, each from install through parent, child, route.
    Supported resource states let `before` set `where` or `values`.
-4. Run action, enrichment, then `after` in reverse. On error run entered layers'
-   reverse `error` hooks. A hook may return a response. Other errors go to Hono.
+5. Run action and enrichment.
+6. Run `after` in reverse (outside `around`, safe for post-commit side effects).
+   On error run entered layers' reverse `error` hooks. A hook may return a
+   response. Other errors go to Hono.
 
 ## List queries
 
 Use `page` (1), `pageSize` (10, max 200), `search`, `sort`, and `order`
 (`asc` by default). List results can include `context`. `listQuery(fields)`
-adds filters. Policy supports `defaultSort`, `defaultOrder`, and `enumFilters`
-and extends scope `read.query`. PostgreSQL uses table-field keys. Use
-`read.query` and `read.listWhere` for custom predicates.
+adds filters; `readQuery(read)` builds a query schema from scope `read.filters`
+and `read.sort` for reuse on custom routes such as exports. Policy supports
+`defaultSort`, `defaultOrder`, and `enumFilters` and extends scope `read.query`.
+PostgreSQL list routes automatically derive typed filter query parameters and
+the `sort` enum (for both runtime validation and OpenAPI 3.1) from the entity's
+Drizzle table columns exposed in `schemas.select`. Declare `read.filters` (with
+`pgFilter` builders) or `read.sort` only to add richer operators (`in`, `gte`,
+`ilike`), joined columns, or narrower allowlists. Use `compilePgList` and
+`paginatePg` from `@southneuhof/sprindle/pg` to reuse list filtering, sorting,
+and repeatable-read pagination on joined queries.
 
 ## Errors and OpenAPI
 
-`new HttpError(status, code, { message, issues, details })` returns JSON with
-`error` as the code. Issues use `{ path, message, code? }` with field names
+`new HttpError(status, code, { message, issues, details, cause })` returns JSON
+with `error` as the code while keeping `cause` server-side. `conflict(message)`
+returns HTTP 409. Issues use `{ path, message, code? }` with field names
 and numeric indexes. Use `compileOpenApi(manifest, info)` and declare
 `response: schema` or `response: { status, schema }`. Set `response.contentType` on custom `defineRoute` actions to document a non-JSON
 success response such as `text/csv`, and return a Hono response with the matching

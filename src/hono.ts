@@ -5,8 +5,8 @@ import { compileManifest, recordSchema, writeContract, type Endpoint, type FileR
 import { HttpError, isHttpError, isZodError, notFound, toErrorEnvelope, validationError, zodErrorIssues } from './errors.js'
 import { isBodylessStatus, resolveListQuery, resolveResponse } from './routes.js'
 import type {
-  CreateState, DataWriteHook, DetailState, ListState, RequestArgs, ResourceAdapter, ResourceOperations,
-  RuntimeArgs, RuntimePipeline, RuntimeRoute, RuntimeScope, UpdateState, ValidationIssue,
+  AroundHook, CreateState, DataWriteHook, DetailState, ListState, RequestArgs, ResourceAdapter, ResourceOperations,
+  RouteInfo, RuntimeArgs, RuntimePipeline, RuntimeRoute, RuntimeScope, UpdateState, ValidationIssue,
 } from './routes.js'
 
 export { compileManifest, type FileRouteManifest, type FileRouteManifestEntry } from './manifest.js'
@@ -95,9 +95,8 @@ async function jsonBody(c: Context): Promise<unknown> {
   }
 }
 
-function listParser(route: Extract<RuntimeRoute, { kind: 'list' }>, read: Resource['read']) {
-  const { schemas, defaults, defaultSortOrder } = resolveListQuery(route.config.query, read)
-  const [base, extra] = schemas
+function listParser(route: Extract<RuntimeRoute, { kind: 'list' }>, resource?: Resource) {
+  const { schemas, defaults, defaultSortOrder } = resolveListQuery(route.config.query, resource?.read, resource?.entity)
   const fields = new Set(schemas.flatMap((schema) => schema instanceof z.ZodObject ? Object.keys(schema.shape) : []))
   const parse = <T>(schema: z.ZodType<T>, raw: Record<string, string>) => {
     const input = schema instanceof z.ZodObject && schema.def.catchall instanceof z.ZodNever
@@ -108,16 +107,20 @@ function listParser(route: Extract<RuntimeRoute, { kind: 'list' }>, read: Resour
   return async (requested: Record<string, string>) => {
     const order = requested.sort === undefined && defaults?.sort === undefined ? defaultSortOrder : undefined
     const raw: Record<string, string> = { ...(order === undefined ? {} : { order }), ...defaults, ...requested }
-    const query = await parse(base, raw)
-    if (!extra) return query
-    const additions = Object.entries(await parse(extra, raw)).filter(([key, value]) =>
-      !Object.hasOwn(query, key) || value !== raw[key] || (extra instanceof z.ZodObject && Object.hasOwn(extra.shape, key)),
-    )
-    return { ...query, ...Object.fromEntries(additions) }
+    const [first, ...rest] = schemas
+    let query = await parse(first!, raw)
+    for (const extra of rest) {
+      const parsedExtra = await parse(extra, raw)
+      const additions = Object.entries(parsedExtra).filter(([key, value]) =>
+        !Object.hasOwn(query, key) || value !== raw[key] || (extra instanceof z.ZodObject && Object.hasOwn(extra.shape, key)),
+      )
+      query = { ...query, ...Object.fromEntries(additions) }
+    }
+    return query
   }
 }
 
-const hooks = <T extends (args: never) => unknown>(value: T | readonly T[] = []) => typeof value === 'function' ? [value] : value
+const hooks = <T extends (...args: never[]) => unknown>(value: T | readonly T[] = []) => typeof value === 'function' ? [value] : value
 const normalizeIssues = (issues: ValidationIssue | readonly ValidationIssue[]) =>
   [issues].flat().map((issue) => typeof issue === 'string' ? { path: [], message: issue } : issue)
 
@@ -153,13 +156,24 @@ function requestHandler(
 ) {
   const { route, resource } = endpoint
   const source = resource && operations.get(resource.adapterScope)
-  const parseList = route.kind === 'list' ? listParser(route, resource?.read) : undefined
+  const parseList = route.kind === 'list' ? listParser(route, resource) : undefined
   const { status } = resolveResponse(route)
+  const routeInfo: RouteInfo = Object.freeze({
+    kind: route.kind,
+    meta: Object.freeze({ ...route.config.meta }),
+    ...(resource ? { entity: resource.entity } : {}),
+  })
 
   return async (c: Context) => {
     const params: BaseArgs['params'] = Object.create(null)
     const entered: EnteredLayer[] = []
-    let args: BaseArgs = { c, params, context: { ...options.context }, identity: memoizeIdentity(() => options.identity?.(c)) }
+    let args: BaseArgs = {
+      c,
+      params,
+      context: { ...options.context },
+      identity: memoizeIdentity(() => options.identity?.(c)),
+      route: routeInfo,
+    }
     let enrichment: BaseArgs | undefined
     let state: object | undefined
     const parsed: Pick<RuntimeArgs, 'input' | 'query'> = {}
@@ -209,20 +223,39 @@ function requestHandler(
 
       const ready = state
       const layerArgs = (base: BaseArgs): RuntimeArgs => ({ ...base, ...parsed, state: ready })
-      for (const layer of entered) await runBefore(layer.pipeline, layerArgs(layer.args), route.kind !== 'route')
+      const aroundHooks: { hook: AroundHook<RuntimeScope, object, { input?: unknown; query?: unknown }>; args: RuntimeArgs }[] = []
       for (const layer of entered) {
         const current = layerArgs(layer.args)
-        for (const validate of hooks(layer.pipeline.validate)) {
-          const issues = await validate(current)
-          if (issues) throw validationError(normalizeIssues(issues))
-        }
+        for (const hook of hooks(layer.pipeline.around)) aroundHooks.push({ hook, args: current })
       }
-
-      const complete = layerArgs(args)
-      const result = route.kind === 'route'
-        ? await route.config.action(complete)
-        : await runResource(route, complete, source, resource!, enrichment ?? args)
-      let response = result instanceof Response ? result : isBodylessStatus(status) ? c.body(null, status) : c.json(result as object, status as ContentfulStatusCode)
+      const execute = async (): Promise<Response> => {
+        for (const layer of entered) await runBefore(layer.pipeline, layerArgs(layer.args), route.kind !== 'route')
+        for (const layer of entered) {
+          const current = layerArgs(layer.args)
+          for (const validate of hooks(layer.pipeline.validate)) {
+            const issues = await validate(current)
+            if (issues) throw validationError(normalizeIssues(issues))
+          }
+        }
+        const complete = layerArgs(args)
+        const result = route.kind === 'route'
+          ? await route.config.action(complete)
+          : await runResource(route, complete, source, resource!, enrichment ?? args)
+        return result instanceof Response
+          ? result
+          : isBodylessStatus(status) ? c.body(null, status) : c.json(result as object, status as ContentfulStatusCode)
+      }
+      const dispatch = (index: number): Promise<Response> => {
+        if (index === aroundHooks.length) return execute()
+        let called = false
+        const { hook, args: hookArgs } = aroundHooks[index]!
+        return Promise.resolve(hook(hookArgs, () => {
+          if (called) return Promise.reject(new Error('around next() called multiple times.'))
+          called = true
+          return dispatch(index + 1)
+        }))
+      }
+      let response = await dispatch(0)
       for (const layer of [...entered].reverse()) {
         const current = layerArgs(layer.args)
         for (const after of hooks(layer.pipeline.after)) response = await after({ ...current, response }) ?? response
@@ -256,7 +289,21 @@ async function runResource(
   const { state } = args
   const customResponse = resolveResponse(route).schema
   const select = recordSchema(resource)
-  const project = async (record: unknown) => resource.enrich ? resource.enrich.run(record, enrichment) : record
+  const projectMany = async (records: unknown[]) => {
+    if (!resource.enrich) return records
+    if ('batch' in resource.enrich && resource.enrich.batch) {
+      return records.length ? resource.enrich.batch(records, enrichment) : []
+    }
+    return Promise.all(records.map((record) => resource.enrich!.run!(record, enrichment)))
+  }
+  const projectOne = async (record: unknown) => {
+    if (!resource.enrich) return record
+    if ('batch' in resource.enrich && resource.enrich.batch) {
+      const [projected] = await resource.enrich.batch([record], enrichment)
+      return projected
+    }
+    return resource.enrich.run!(record, enrichment)
+  }
   const parseRecord = async (record: unknown) => {
     const result = await select.safeParseAsync(record)
     if (!result.success) throw new Error(`Invalid output record for "${resource.entity.name}".`, { cause: result.error })
@@ -272,7 +319,7 @@ async function runResource(
     const listState = state as ListState
     const { page, pageSize } = listState.query
     const result = route.config.run ? await route.config.run(args) : await source!.list(listState)
-    const records = await Promise.all(result.data.map(project))
+    const records = await projectMany(result.data)
     const enriched = await route.config.enrich?.(records, args) ?? records
     const meta = { page, pageSize, total: result.total }
     if (customResponse) {
@@ -295,7 +342,7 @@ async function runResource(
     : route.kind === 'update' ? await source!.update(state as UpdateState<Record<string, unknown>>)
     : await source!.detail(state as DetailState)
   if (record == null && route.kind !== 'create') throw notFound()
-  const projected = await project(record)
+  const projected = await projectOne(record)
   const finalRecord = await route.config.enrich?.(projected, args) ?? projected
   return customResponse ? parseCustom({ data: finalRecord }) : { data: await parseRecord(finalRecord) }
 }

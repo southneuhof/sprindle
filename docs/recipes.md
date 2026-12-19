@@ -15,7 +15,12 @@
    Import `pgAdapter` and `pgResource` from `@southneuhof/sprindle/pg`.
    Use `pgResource(db, entity)` for local entity operations.
 
-Scope `read.orderBy` maps query to order. The adapter appends the primary key
-to break ties. Use `read.keyWhere` for composite keys. Use a connection with
-transactions for one repeatable-read page and total. On writes, `state.values`
-from `dataWrite` or `before` override client fields.
+Scope `read.filters` (with `pgFilter` helpers) and `read.sort` declare
+OpenAPI-documented filters and allowlisted sort columns, including joined
+columns. Use `compilePgList` and `paginatePg` from `@southneuhof/sprindle/pg`
+with `readQuery(read)` to share filtering, sorting, and repeatable-read
+pagination across joined list and export routes. Scope `read.orderBy` maps
+query to order. The adapter appends the primary key to break ties. Use
+`read.keyWhere` for composite keys. Use a connection with transactions for one
+repeatable-read page and total. On writes, `state.values` from `dataWrite` or
+`before` override client fields.

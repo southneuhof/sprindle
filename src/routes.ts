@@ -1,4 +1,4 @@
-import type { SQL, SQLWrapper } from 'drizzle-orm'
+import { getTableColumns, isTable, type SQL, type SQLWrapper } from 'drizzle-orm'
 import type { Context, MiddlewareHandler } from 'hono'
 import { z } from 'zod'
 import type { Entity, EntityCreateOutput, EntitySchemas, EntityUpdateOutput } from './entity.js'
@@ -9,6 +9,24 @@ const ROUTE = Symbol.for('southneuhof.sprindle.route')
 declare const scopeView: unique symbol
 
 export type RouteParameters = Record<string, string>
+export type RouteKind = 'route' | 'list' | 'detail' | 'create' | 'update' | 'delete'
+
+export interface RouteMeta extends Record<string, unknown> {
+  permission?: string
+  operationId?: string
+  summary?: string
+}
+
+export interface RouteInfo {
+  readonly kind: RouteKind
+  readonly meta: Readonly<RouteMeta>
+  readonly entity?: Entity
+}
+
+export interface FilterField<TValue = unknown> {
+  readonly schema: z.ZodType<TValue>
+  readonly where: (value: TValue, field: string) => SQL | undefined
+}
 
 export interface ScopeView<
   TContext extends object = {},
@@ -50,6 +68,7 @@ export type RequestArgs<TScope extends ScopeView = ScopeView> = {
   params: TScope['params']
   context: TScope['context']
   identity: () => Promise<TScope['identity']>
+  route: RouteInfo
 }
 
 export type RouteArgs<TScope extends ScopeView = ScopeView, TState extends object = {}> =
@@ -66,11 +85,18 @@ type Awaitable<T> = T | Promise<T>
 type Hooks<T> = T | readonly T[]
 type Issues = ValidationIssue | readonly ValidationIssue[]
 
+export type AroundHook<
+  TScope extends ScopeView = ScopeView,
+  TState extends object = {},
+  TParsed extends object = {},
+> = (args: RouteArgs<TScope, TState> & TParsed, next: () => Promise<Response>) => Awaitable<Response>
+
 export interface Pipeline<
   TScope extends ScopeView = ScopeView,
   TState extends object = {},
   TParsed extends object = {},
 > {
+  around?: Hooks<AroundHook<TScope, TState, TParsed>>
   before?: Hooks<(args: RouteArgs<TScope, TState> & TParsed) => Awaitable<BeforePatch<TState>>>
   authorize?: Hooks<(args: RequestArgs<TScope>) => Awaitable<Response | Issues | void>>
   validate?: Hooks<(args: RouteArgs<TScope, TState> & TParsed) => Awaitable<Issues | void>>
@@ -99,17 +125,15 @@ export type CreateState<TInput> = { input: TInput; values: Record<string, unknow
 export type UpdateState<TInput> = DetailState & CreateState<TInput>
 export type DeleteState = DetailState
 
-type ReadColumn<TTable> = TTable extends { _: { columns: infer TColumns } }
-  ? TColumns[keyof TColumns] & SQLWrapper
-  : SQLWrapper
-
-export interface ScopeReadConfig<TTable = unknown, TQuery = ParsedListQuery> {
-  searchColumns?: readonly ReadColumn<TTable>[]
-  defaultSort?: { column: ReadColumn<TTable>; order?: 'asc' | 'desc' }
+export interface ScopeReadConfig<_TTable = unknown, TQuery = ParsedListQuery> {
+  searchColumns?: readonly SQLWrapper[]
+  filters?: Readonly<Record<string, FilterField<any>>>
+  sort?: Readonly<Record<string, SQLWrapper>>
+  defaultSort?: { column: SQLWrapper; order?: 'asc' | 'desc' }
   keyWhere?: (id: string) => SQL
   listWhere?: (query: TQuery) => SQL | undefined
   orderBy?: (query: TQuery) => SQLWrapper | readonly SQLWrapper[] | undefined
-  tieBreak?: readonly ReadColumn<TTable>[]
+  tieBreak?: readonly SQLWrapper[]
   query?: z.ZodType<TQuery>
 }
 
@@ -130,10 +154,17 @@ type SelectInput<T> = T extends Entity ? z.input<T['schemas']['select']> : Recor
 export type EntityRecord<TScope extends ScopeView> = SelectInput<TScope['entity']>
 type PublicRecordInput<TScope extends ScopeView> = SelectInput<TScope['publicEntity']>
 
-export interface ScopeEnrich<TScope extends ScopeView, TSchema extends z.ZodType> {
-  schema: TSchema
-  run: (record: EntityRecord<TScope>, args: RequestArgs<TScope>) => Awaitable<z.input<TSchema>>
-}
+export type ScopeEnrich<TScope extends ScopeView, TSchema extends z.ZodType> =
+  | {
+    schema: TSchema
+    run: (record: EntityRecord<TScope>, args: RequestArgs<TScope>) => Awaitable<z.input<TSchema>>
+    batch?: never
+  }
+  | {
+    schema: TSchema
+    batch: (records: EntityRecord<TScope>[], args: RequestArgs<TScope>) => Awaitable<z.input<TSchema>[]>
+    run?: never
+  }
 
 type ScopeState = Partial<UpdateState<unknown> & ListState>
 type ScopeLayer<TParent extends ScopeView, TContext extends object, TEntity, TIdentity> = ScopeView<
@@ -194,7 +225,6 @@ export type DataWriteHook = (args: {
 
 export const httpMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const
 export type HttpMethod = typeof httpMethods[number]
-type RouteKind = RuntimeRoute['kind']
 
 export interface FileRouteDefinition<TKind extends RouteKind = 'route'> {
   readonly [ROUTE]: true
@@ -216,7 +246,7 @@ interface ResponseDefinition {
 interface RouteMetadata {
   response?: z.ZodType | ResponseDefinition
   errors?: Record<number, z.ZodType>
-  meta?: { permission?: string; operationId?: string; summary?: string }
+  meta?: RouteMeta
 }
 
 type CustomConfig<TScope extends ScopeView, TState extends object, TOutput, TInput extends Schema, TQuery extends Schema> =
@@ -342,16 +372,78 @@ export function isRouteDefinition(value: unknown): value is RuntimeRoute {
   return typeof value === 'object' && value !== null && ROUTE in value && value[ROUTE] === true
 }
 
-export function resolveListQuery(query?: ListPolicy | ListSchema, read?: ScopeReadConfig): {
-  schemas: [ListSchema] | [ListSchema, z.ZodType<Record<string, unknown>>]
+function unwrapFieldSchema(schema: z.ZodType): z.ZodType {
+  let current: z.ZodType = schema
+  while (
+    current instanceof z.ZodOptional
+    || current instanceof z.ZodNullable
+    || current instanceof z.ZodDefault
+  ) {
+    current = current.unwrap() as z.ZodType
+  }
+  return current
+}
+
+function querySchemaForSelectField(schema: z.ZodType): z.ZodType | undefined {
+  const inner = unwrapFieldSchema(schema)
+  if (inner instanceof z.ZodEnum) return inner
+  if (inner instanceof z.ZodBoolean) return z.enum(['true', 'false'])
+  if (inner instanceof z.ZodString || inner instanceof z.ZodNumber || inner instanceof z.ZodBigInt) return z.string()
+  return undefined
+}
+
+function entityFilterShape(entity?: Entity, read?: Pick<ScopeReadConfig, 'filters' | 'sort' | 'orderBy'>) {
+  const shape: Record<string, z.ZodType> = {}
+  if (!entity || !isTable(entity.table)) return shape
+  const tableColumns = getTableColumns(entity.table)
+  const selectShape = entity.schemas.select instanceof z.ZodObject
+    ? entity.schemas.select.shape as Record<string, z.ZodType>
+    : undefined
+  const selectKeys = selectShape ? Object.keys(selectShape) : []
+  const publicKeys = Object.keys(tableColumns).filter((key) => selectKeys.length === 0 || Object.hasOwn(selectShape!, key))
+  for (const key of publicKeys) {
+    if (Object.hasOwn(baseListQueryShape, key)) continue
+    if (read?.filters && Object.hasOwn(read.filters, key)) continue
+    const field = selectShape?.[key] ? querySchemaForSelectField(selectShape[key]!) : z.string()
+    if (field) shape[key] = field.optional()
+  }
+  if (!read?.sort && !read?.orderBy && publicKeys.length) {
+    shape.sort = z.enum(publicKeys as [string, ...string[]]).optional()
+  }
+  return shape
+}
+
+function readFilterShape(read?: Pick<ScopeReadConfig, 'filters' | 'sort'>) {
+  const shape: Record<string, z.ZodType> = {}
+  for (const [key, field] of Object.entries(read?.filters ?? {})) {
+    if (!Object.hasOwn(baseListQueryShape, key)) shape[key] = field.schema.optional()
+  }
+  const sortKeys = Object.keys(read?.sort ?? {})
+  if (sortKeys.length) shape.sort = z.enum(sortKeys as [string, ...string[]]).optional()
+  return shape
+}
+
+export function readQuery(read: Pick<ScopeReadConfig, 'filters' | 'sort'> = {}) {
+  return z.object({ ...baseListQueryShape, ...readFilterShape(read) }).catchall(z.string())
+}
+
+export function resolveListQuery(query?: ListPolicy | ListSchema, read?: ScopeReadConfig, entity?: Entity): {
+  schemas: readonly [ListSchema, ...z.ZodType<Record<string, unknown>>[]]
   defaults?: { sort?: string; order?: 'asc' | 'desc' }
   defaultSortOrder?: 'asc' | 'desc'
 } {
   const inherited = read?.query
   const defaultSortOrder = read?.defaultSort?.order
-  if (query instanceof z.ZodType) return { schemas: inherited ? [inherited, query] : [query], defaultSortOrder }
-  const base = inherited ?? listQuerySchema
-  if (!query) return { schemas: [base], defaultSortOrder }
+  const extraReadShape = { ...entityFilterShape(entity, read), ...readFilterShape(read) }
+  const hasExtraRead = Object.keys(extraReadShape).length > 0
+  const baseSchemas: [ListSchema, ...z.ZodType<Record<string, unknown>>[]] = inherited
+    ? hasExtraRead ? [inherited, z.object(extraReadShape)] : [inherited]
+    : [hasExtraRead ? z.object({ ...baseListQueryShape, ...extraReadShape }).catchall(z.string()) : listQuerySchema]
+  if (query instanceof z.ZodType) {
+    const schemas: [ListSchema, ...z.ZodType<Record<string, unknown>>[]] = inherited || hasExtraRead ? [...baseSchemas, query] : [query]
+    return { schemas, defaultSortOrder }
+  }
+  if (!query) return { schemas: baseSchemas, defaultSortOrder }
   const defaults = {
     ...(query.defaultSort === undefined ? {} : { sort: query.defaultSort }),
     ...(query.defaultOrder === undefined ? {} : { order: query.defaultOrder }),
@@ -359,7 +451,10 @@ export function resolveListQuery(query?: ListPolicy | ListSchema, read?: ScopeRe
   const filters = Object.entries(query.enumFilters ?? {})
     .filter(([key]) => !Object.hasOwn(baseListQueryShape, key))
     .map(([key, values]) => [key, z.enum(values).optional()])
-  return { schemas: filters.length ? [base, z.object(Object.fromEntries(filters))] : [base], defaults, defaultSortOrder }
+  const schemas: [ListSchema, ...z.ZodType<Record<string, unknown>>[]] = filters.length
+    ? [...baseSchemas, z.object(Object.fromEntries(filters))]
+    : baseSchemas
+  return { schemas, defaults, defaultSortOrder }
 }
 
 export function resolveResponse(route: RuntimeRoute) {

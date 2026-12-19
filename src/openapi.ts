@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { errorEnvelopeSchema } from './errors.js'
-import { compileManifest, recordSchema, writeContract, type FileRouteManifest } from './manifest.js'
-import { httpMethods, isBodylessStatus, listMetaSchema, resolveListQuery, resolveResponse, type RuntimeRoute, type ScopeReadConfig } from './routes.js'
+import { compileManifest, recordSchema, writeContract, type FileRouteManifest, type Resource } from './manifest.js'
+import { httpMethods, isBodylessStatus, listMetaSchema, resolveListQuery, resolveResponse, type RuntimeRoute } from './routes.js'
 
 export interface OpenApiInfo { title: string; version: string }
 type Schema = Record<string, unknown>
@@ -51,9 +51,9 @@ function collectFields(schema: z.core.JSONSchema.JSONSchema, fields = new Map<st
   return fields
 }
 
-function queryParameters(route: RuntimeRoute, read?: ScopeReadConfig) {
+function queryParameters(route: RuntimeRoute, resource?: Resource) {
   const { schemas, defaults, defaultSortOrder } = route.kind === 'list'
-    ? resolveListQuery(route.config.query, read)
+    ? resolveListQuery(route.config.query, resource?.read, resource?.entity)
     : { schemas: route.kind === 'route' && route.config.query ? [route.config.query] : [], defaults: undefined, defaultSortOrder: undefined }
   const fields = collectFields({ allOf: schemas.map((schema) => jsonSchema(schema, 'input')) })
   return [...fields].map(([name, field]) => {
@@ -102,7 +102,7 @@ export function compileOpenApi(manifest: FileRouteManifest, info: OpenApiInfo): 
       const params = route.kind === 'route' && route.config.params ? jsonSchema(route.config.params, 'input').properties : undefined
       const parameters = [
         ...group.parameters.map((name) => ({ name, in: 'path', required: true, schema: params?.[name] ?? { type: 'string' } })),
-        ...queryParameters(route, resource?.read),
+        ...queryParameters(route, resource),
       ]
       const { status, schema, headers, contentType = 'application/json' } = resolveResponse(route)
       const { permission, summary, operationId } = route.config.meta ?? {}

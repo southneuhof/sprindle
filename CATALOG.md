@@ -8,36 +8,39 @@ Generated from the public package exports. Run `pnpm run catalog:generate` to up
 
 ### Functions and values
 
-- `authenticated` `()` ([src/routes.ts#L317](src/routes.ts#L317))
+- `authenticated` `()` ([src/routes.ts#L347](src/routes.ts#L347))
 - `compileManifest` `(manifest: FileRouteManifest)` ([src/manifest.ts#L85](src/manifest.ts#L85))
 - `compileOpenApi` `(manifest: FileRouteManifest, info: OpenApiInfo)` ([src/openapi.ts#L69](src/openapi.ts#L69))
-- `create` `(config: CreateConfig<TScope> = {})` ([src/routes.ts#L283](src/routes.ts#L283))
-- `defineRoute` `(config: CustomConfig<TScope, TState, TO…)` ([src/routes.ts#L267](src/routes.ts#L267))
-- `defineScope` `(config: ScopeConfig<TParent, TContext,…)` ([src/routes.ts#L168](src/routes.ts#L168))
-- `deleteRoute` `(config: DeleteConfig<TScope> = {})` ([src/routes.ts#L289](src/routes.ts#L289))
-- `detail` `(config: DetailConfig<TScope> = {})` ([src/routes.ts#L280](src/routes.ts#L280))
+- `conflict` `(message?: string)` ([src/errors.ts#L55](src/errors.ts#L55))
+- `create` `(config: CreateConfig<TScope> = {})` ([src/routes.ts#L313](src/routes.ts#L313))
+- `defineRoute` `(config: CustomConfig<TScope, TState, TO…)` ([src/routes.ts#L297](src/routes.ts#L297))
+- `defineScope` `(config: ScopeConfig<TParent, TContext,…)` ([src/routes.ts#L199](src/routes.ts#L199))
+- `deleteRoute` `(config: DeleteConfig<TScope> = {})` ([src/routes.ts#L319](src/routes.ts#L319))
+- `detail` `(config: DetailConfig<TScope> = {})` ([src/routes.ts#L310](src/routes.ts#L310))
 - `errorEnvelopeSchema` ([src/errors.ts#L3](src/errors.ts#L3))
 - `forbidden` `(message?: string)` ([src/errors.ts#L47](src/errors.ts#L47))
-- `forScope` `()` ([src/routes.ts#L313](src/routes.ts#L313))
+- `forScope` `()` ([src/routes.ts#L343](src/routes.ts#L343))
 - `HttpError` ([src/errors.ts#L17](src/errors.ts#L17))
 - `isHttpError` `(value: unknown)` ([src/errors.ts#L33](src/errors.ts#L33))
-- `isZodError` `(error: unknown)` ([src/errors.ts#L55](src/errors.ts#L55))
-- `list` `(config: ListConfig<TScope, TSchema> = {})` ([src/routes.ts#L277](src/routes.ts#L277))
-- `listMetaSchema` ([src/routes.ts#L241](src/routes.ts#L241))
-- `listQuery` `(extra?: TExtra)` ([src/routes.ts#L89](src/routes.ts#L89))
+- `isZodError` `(error: unknown)` ([src/errors.ts#L59](src/errors.ts#L59))
+- `list` `(config: ListConfig<TScope, TSchema> = {})` ([src/routes.ts#L307](src/routes.ts#L307))
+- `listMetaSchema` ([src/routes.ts#L271](src/routes.ts#L271))
+- `listQuery` `(extra?: TExtra)` ([src/routes.ts#L115](src/routes.ts#L115))
 - `notFound` `(message?: string)` ([src/errors.ts#L51](src/errors.ts#L51))
+- `readQuery` `(read: Pick<ScopeReadConfig, 'filters' |…)` ([src/routes.ts#L426](src/routes.ts#L426))
 - `unauthorized` `(message?: string)` ([src/errors.ts#L43](src/errors.ts#L43))
-- `update` `(config: UpdateConfig<TScope> = {})` ([src/routes.ts#L286](src/routes.ts#L286))
+- `update` `(config: UpdateConfig<TScope> = {})` ([src/routes.ts#L316](src/routes.ts#L316))
 - `validationError` `(messageOrIssues: string | ErrorIssue[])` ([src/errors.ts#L37](src/errors.ts#L37))
-- `zodErrorIssues` `(error: z.core.$ZodError)` ([src/errors.ts#L59](src/errors.ts#L59))
+- `zodErrorIssues` `(error: z.core.$ZodError)` ([src/errors.ts#L63](src/errors.ts#L63))
 
 ### Types
 
-`BeforePatch`, `CreateState`, `DataWriteHook`, `DeleteState`, `DetailState`, `EntityRecord`,
-`ErrorIssue`, `FileRouteDefinition`, `FileRouteManifest`, `FileRouteManifestEntry`, `HttpMethod`, `ListPolicy`,
-`ListState`, `MergeScopes`, `OpenApiDocument`, `OpenApiInfo`, `ParsedListQuery`, `Pipeline`,
-`RequestArgs`, `ResourceAdapter`, `ResourceOperations`, `RouteArgs`, `RouteParameters`, `ScopeConfig`,
-`ScopeEnrich`, `ScopeReadConfig`, `ScopeView`, `UpdateState`, `ValidationIssue`, `WithParams`
+`AroundHook`, `BeforePatch`, `CreateState`, `DataWriteHook`, `DeleteState`, `DetailState`,
+`EntityRecord`, `ErrorIssue`, `FileRouteDefinition`, `FileRouteManifest`, `FileRouteManifestEntry`, `FilterField`,
+`HttpMethod`, `ListPolicy`, `ListState`, `MergeScopes`, `OpenApiDocument`, `OpenApiInfo`,
+`ParsedListQuery`, `Pipeline`, `RequestArgs`, `ResourceAdapter`, `ResourceOperations`, `RouteArgs`,
+`RouteInfo`, `RouteKind`, `RouteMeta`, `RouteParameters`, `ScopeConfig`, `ScopeEnrich`,
+`ScopeReadConfig`, `ScopeView`, `UpdateState`, `ValidationIssue`, `WithParams`
 
 ## `@southneuhof/sprindle/entity`
 
@@ -57,12 +60,15 @@ Generated from the public package exports. Run `pnpm run catalog:generate` to up
 
 ### Functions and values
 
-- `pgAdapter` `(db: PgDb | (() => PgDb))` ([src/pg.ts#L14](src/pg.ts#L14))
-- `pgResource` `(db: PgDb | (() => PgDb), entity: Entity, read: ScopeReadConfig = {})` ([src/pg.ts#L51](src/pg.ts#L51))
+- `compilePgList` `(input: { query: TQuery; where?: readonl…, options: ScopeReadConfig<TTable, TQuery…)` ([src/pg.ts#L147](src/pg.ts#L147))
+- `paginatePg` `(db: PgDb | (() => PgDb), run: (connection: PgCommands) => Promis…)` ([src/pg.ts#L193](src/pg.ts#L193))
+- `pgAdapter` `(db: PgDb | (() => PgDb))` ([src/pg.ts#L21](src/pg.ts#L21))
+- `pgFilter` ([src/pg.ts#L118](src/pg.ts#L118))
+- `pgResource` `(db: PgDb | (() => PgDb), entity: Entity, read: ScopeReadConfig = {})` ([src/pg.ts#L201](src/pg.ts#L201))
 
 ### Types
 
-`PgDb`
+`CompiledPgList`, `PgCommands`, `PgDb`
 
 ## `@southneuhof/sprindle/hono`
 
@@ -73,9 +79,9 @@ Generated from the public package exports. Run `pnpm run catalog:generate` to up
 - `compileManifest` `(manifest: FileRouteManifest)` ([src/manifest.ts#L85](src/manifest.ts#L85))
 - `consoleLogger` ([src/hono.ts#L20](src/hono.ts#L20))
 - `installSprindle` `(app: TApp, manifest: FileRouteManifest, options: SprindleInstallOptions = {})` ([src/hono.ts#L35](src/hono.ts#L35))
-- `requestContext` `()` ([src/hono.ts#L305](src/hono.ts#L305))
-- `sprindleNotFound` `(c: Context)` ([src/hono.ts#L321](src/hono.ts#L321))
-- `sprindleOnError` `(error: Error, c: Context)` ([src/hono.ts#L314](src/hono.ts#L314))
+- `requestContext` `()` ([src/hono.ts#L352](src/hono.ts#L352))
+- `sprindleNotFound` `(c: Context)` ([src/hono.ts#L368](src/hono.ts#L368))
+- `sprindleOnError` `(error: Error, c: Context)` ([src/hono.ts#L361](src/hono.ts#L361))
 
 ### Types
 

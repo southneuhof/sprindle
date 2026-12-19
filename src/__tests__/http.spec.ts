@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { expect, test, vi } from 'vitest'
 import { z } from 'zod'
 import { defineEntity } from '../entity.js'
+import { conflict, HttpError } from '../errors.js'
 import { compileManifest, installSprindle, requestContext, sprindleNotFound, sprindleOnError } from '../hono.js'
 import type { FileRouteManifest, SprindleInstallOptions } from '../hono.js'
 import { authenticated, create, defineRoute, defineScope, deleteRoute, detail, forScope, list, listMetaSchema, listQuery, update } from '../routes.js'
@@ -374,4 +375,110 @@ test('validates list and detail resource routes against their declared response 
     data: { id: 'w1', name: 'Widget', totalUnits: 7 },
   })
   await response(app.request('/widgets/detail/missing-field'), 500, { error: 'internal_error' })
+})
+
+test('exposes route metadata and nests around hooks around execution before post-commit after hooks', async () => {
+  const events: string[] = []
+  const seen: unknown[] = []
+  const scope = defineScope({
+    entity,
+    source,
+    authorize({ route }) { seen.push(['authorize', route.kind, route.meta.permission, route.entity?.name]) },
+    around: async ({ route }, next) => {
+      events.push(`scope-around-in:${route.kind}`)
+      try {
+        const res = await next()
+        events.push(`scope-around-commit:${res.status}`)
+        return res
+      } catch (error) {
+        events.push('scope-around-rollback')
+        throw error
+      }
+    },
+    before({ route }) { events.push(`before:${route.kind}`) },
+    after({ route }) { events.push(`after:${route.kind}`) },
+  })
+  const app = install([
+    endpoint('/widgets', {
+      POST: forScope<ScopeView<{}, typeof entity>>().create({
+        meta: { permission: 'create-widgets' },
+        around: async (_args, next) => {
+          events.push('route-around-in')
+          const res = await next()
+          events.push('route-around-out')
+          return res
+        },
+        run({ state }) {
+          events.push('run')
+          if (state.input.name === 'boom') throw conflict('Already exists.')
+          return { id: 'w9', ...state.input }
+        },
+      }),
+    }, [scope]),
+  ], {
+    pipeline: {
+      around: async (_args, next) => {
+        events.push('install-around-in')
+        const res = await next()
+        events.push('install-around-out')
+        return res
+      },
+    },
+  })
+
+  await response(app.request('/widgets', json('POST', '{"name":"Ok"}')), 201, { data: { id: 'w9', name: 'Ok' } })
+  expect(seen).toEqual([['authorize', 'create', 'create-widgets', 'widgets']])
+  expect(events).toEqual([
+    'install-around-in', 'scope-around-in:create', 'route-around-in',
+    'before:create', 'run',
+    'route-around-out', 'scope-around-commit:201', 'install-around-out',
+    'after:create',
+  ])
+
+  events.length = 0
+  await response(app.request('/widgets', json('POST', '{"name":"boom"}')), 409, { error: 'conflict', message: 'Already exists.' })
+  expect(events).toEqual([
+    'install-around-in', 'scope-around-in:create', 'route-around-in',
+    'before:create', 'run', 'scope-around-rollback',
+  ])
+})
+
+test('runs batch scope enrichment once per list page, skips empty lists, and preserves HttpError cause privately', async () => {
+  const select = row.extend({ tag: z.string() })
+  const batch = vi.fn((records: { id: string; name: string }[]) => records.map((record) => ({ ...record, tag: `b:${record.id}` })))
+  let items = [storedWidget, { id: 'w2', name: 'Second', privateColumn: 'secret' }]
+  const batchScope = defineScope({
+    entity,
+    source: { ...source, async list() { return { data: items, total: items.length } } },
+    enrich: { schema: select, batch },
+  })
+  const cause = new Error('pg-detail-secret')
+  const app = install([
+    endpoint('/batch', { GET: list() }, [batchScope]),
+    endpoint('/batch/:id', { GET: detail() }, [batchScope]),
+    endpoint('/conflict', { GET: defineRoute({ action() { throw new HttpError(409, 'in_use', { message: 'In use.', cause }) } }) }),
+  ])
+
+  await response(app.request('/batch'), 200, {
+    data: [{ id: 'w1', name: 'Widget', tag: 'b:w1' }, { id: 'w2', name: 'Second', tag: 'b:w2' }],
+    meta: { page: 1, pageSize: 10, total: 2 },
+  })
+  expect(batch).toHaveBeenCalledTimes(1)
+
+  items = []
+  await response(app.request('/batch'), 200, { data: [], meta: { page: 1, pageSize: 10, total: 0 } })
+  expect(batch).toHaveBeenCalledTimes(1)
+
+  await response(app.request('/batch/w1'), 200, { data: { id: 'w1', name: 'Widget', tag: 'b:w1' } })
+  expect(batch).toHaveBeenCalledTimes(2)
+
+  let caught: unknown
+  const captured = install([endpoint('/conflict', {
+    GET: defineRoute({
+      action() { throw new HttpError(409, 'in_use', { message: 'In use.', cause }) },
+      error({ error }) { caught = error },
+    }),
+  })])
+  await response(captured.request('/conflict'), 409, { error: 'in_use', message: 'In use.' })
+  expect((caught as Error).cause).toBe(cause)
 })

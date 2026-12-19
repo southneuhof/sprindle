@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
-import { desc, eq, gte, sql } from 'drizzle-orm'
+import { count, desc, eq, gte, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { bigint, boolean, integer, pgSchema, primaryKey, text } from 'drizzle-orm/pg-core'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { z } from 'zod'
 import { defineEntity } from '../entity.js'
-import { pgAdapter, pgResource } from '../pg.js'
-import { listQuery } from '../routes.js'
+import { compilePgList, paginatePg, pgAdapter, pgFilter, pgResource } from '../pg.js'
+import { listQuery, readQuery } from '../routes.js'
 import type { ResourceOperations } from '../routes.js'
 
 function databaseUrl() {
@@ -153,5 +153,44 @@ describe.skipIf(process.env.SPRINDLE_SKIP_PG === '1')('PostgreSQL resources', ()
       data: [{ bucket: 'beta', serial: 2, score: 9 }, { bucket: 'beta', serial: 1, score: 5 },
         { bucket: 'alpha', serial: 2, score: 5 }],
     })
+  })
+
+  test('supports pgFilter operators, allowlisted sort, and reusable joined compilePgList/paginatePg', async () => {
+    const read = {
+      searchColumns: [items.title],
+      filters: {
+        tenants: pgFilter.in(items.tenant),
+        excludedTenants: pgFilter.notIn(items.tenant),
+        minRank: pgFilter.gte(items.rank),
+        maxRank: pgFilter.lte(items.rank),
+        titleContains: pgFilter.ilike(items.title),
+      },
+      sort: { rank: items.rank, title: items.title },
+      defaultSort: { column: items.rank, order: 'asc' as const },
+      tieBreak: [items.id],
+    }
+    const filtered = pgResource(db, entity, read)
+    const parse = readQuery(read)
+
+    expect(ids.parse((await filtered.list({ query: parse.parse({ tenants: 'east', minRank: '2', maxRank: '10' }), where: [] })).data)).toEqual([1, 2])
+    expect(ids.parse((await filtered.list({ query: parse.parse({ tenants: '' }), where: [] })).data)).toEqual([])
+    expect(ids.parse((await filtered.list({ query: parse.parse({ excludedTenants: '' }), where: [] })).data)).toEqual([1, 3, 2, 4])
+    expect(ids.parse((await filtered.list({ query: parse.parse({ excludedTenants: 'west' }), where: [] })).data)).toEqual([1, 2])
+    expect(ids.parse((await filtered.list({ query: parse.parse({ titleContains: '%' }), where: [] })).data)).toEqual([1])
+
+    await expect(filtered.list({ query: parse.parse({ minRank: 'bad' }), where: [] })).rejects.toMatchObject({
+      status: 400, code: 'validation_error', issues: [{ path: ['minRank'] }],
+    })
+    await expect(filtered.list({ query: { page: 1, pageSize: 10, order: 'asc', sort: 'note' }, where: [] })).rejects.toMatchObject({
+      status: 400, code: 'validation_error', issues: [{ path: ['sort'], message: 'Unknown sort column.' }],
+    })
+
+    const plan = compilePgList({ query: parse.parse({ tenants: 'east,west', sort: 'rank', order: 'desc', page: '1', pageSize: '2' }), where: [eq(items.active, true)] }, read)
+    const joined = await paginatePg(db, async (tx) => {
+      const data = await tx.select({ id: items.id, rank: items.rank }).from(items).where(plan.where).orderBy(...plan.orderBy).limit(plan.limit).offset(plan.offset)
+      const [{ total }] = await tx.select({ total: count() }).from(items).where(plan.where)
+      return { data, total }
+    })
+    expect(joined).toEqual({ data: [{ id: 1, rank: 2 }, { id: 3, rank: 2 }], total: 2 })
   })
 })

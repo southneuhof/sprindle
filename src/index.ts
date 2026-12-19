@@ -1,11 +1,11 @@
-export { errorEnvelopeSchema, forbidden, HttpError, isHttpError, isZodError, notFound, unauthorized, validationError, zodErrorIssues } from './errors.js'
+export { conflict, errorEnvelopeSchema, forbidden, HttpError, isHttpError, isZodError, notFound, unauthorized, validationError, zodErrorIssues } from './errors.js'
 export type { ErrorIssue } from './errors.js'
-export { authenticated, create, defineRoute, defineScope, deleteRoute, detail, forScope, list, listMetaSchema, listQuery, update } from './routes.js'
+export { authenticated, create, defineRoute, defineScope, deleteRoute, detail, forScope, list, listMetaSchema, listQuery, readQuery, update } from './routes.js'
 export type {
-  BeforePatch, CreateState, DataWriteHook, DeleteState, DetailState, EntityRecord, FileRouteDefinition, HttpMethod,
-  ListPolicy, ListState, MergeScopes, ParsedListQuery, Pipeline, RequestArgs, ResourceAdapter, ResourceOperations,
-  RouteArgs, RouteParameters, ScopeConfig, ScopeEnrich, ScopeReadConfig, ScopeView, UpdateState, ValidationIssue,
-  WithParams,
+  AroundHook, BeforePatch, CreateState, DataWriteHook, DeleteState, DetailState, EntityRecord, FileRouteDefinition,
+  FilterField, HttpMethod, ListPolicy, ListState, MergeScopes, ParsedListQuery, Pipeline, RequestArgs, ResourceAdapter,
+  ResourceOperations, RouteArgs, RouteInfo, RouteKind, RouteMeta, RouteParameters, ScopeConfig, ScopeEnrich,
+  ScopeReadConfig, ScopeView, UpdateState, ValidationIssue, WithParams,
 } from './routes.js'
 export { compileManifest } from './manifest.js'
 export type { FileRouteManifest, FileRouteManifestEntry } from './manifest.js'

@@ -1,8 +1,10 @@
+import { sql } from 'drizzle-orm'
+import { boolean, pgTable, text } from 'drizzle-orm/pg-core'
 import { expect, test } from 'vitest'
 import { z } from 'zod'
 import { defineEntity } from '../entity.js'
 import { compileOpenApi } from '../openapi.js'
-import { create, defineRoute, defineScope, deleteRoute, detail, list, listQuery, update } from '../routes.js'
+import { create, defineRoute, defineScope, deleteRoute, detail, list, listQuery, readQuery, update } from '../routes.js'
 
 const json = (schema: unknown) => ({ content: { 'application/json': { schema } } })
 const query = (name: string, schema: unknown, required = false) => ({ name, schema, in: 'query', required })
@@ -74,4 +76,69 @@ test('compiles OpenAPI 3.1 contracts for CRUD resources, custom routes, and non-
   expect(plans.get).toMatchObject({ responses: { 200: json({ properties: { data: { type: 'array', items: enriched }, meta: { required: ['page', 'pageSize', 'total'] } }, required: ['data', 'meta'] }) } })
   expect(plan.delete).toMatchObject({ responses: { 200: json({ properties: { ok: { const: true } } }) } })
   expect(plans.post).toMatchObject({ 'x-permission': 'create-plans', operationId: 'createPlan', summary: 'Create a plan', responses: { 201: json({ properties: { data: enriched } }) } })
+})
+
+test('emits OpenAPI query parameters from read.filters, read.sort, and readQuery', () => {
+  const select = z.object({ id: z.string() })
+  const entity = defineEntity('orders', { table: {}, schemas: { select } })
+  const read = {
+    filters: {
+      status: { schema: z.enum(['draft', 'sent']), where: () => undefined },
+      minTotal: { schema: z.coerce.number().int().min(0), where: () => undefined },
+    },
+    sort: {
+      createdAt: sql`created_at`,
+      total: sql`total`,
+    },
+  }
+  const scope = defineScope({ entity, read })
+  const doc = compileOpenApi([
+    { httpPath: '/orders', sourcePath: 'orders', scopes: [scope], handlers: { GET: list() } },
+    { httpPath: '/orders/export', sourcePath: 'export', scopes: [scope], handlers: {
+      GET: defineRoute({
+        query: readQuery(read),
+        response: { contentType: 'text/csv', schema: z.string() },
+        action: ({ c }) => c.text('id\n'),
+      }),
+    } },
+  ], { title: 'Orders', version: '1.0.0' })
+
+  for (const path of ['/orders', '/orders/export']) {
+    const operation = (doc.paths[path] as Record<string, any>).get
+    expect(operation.parameters).toEqual(expect.arrayContaining([
+      query('status', expect.objectContaining({ enum: ['draft', 'sent'] })),
+      query('minTotal', expect.objectContaining({ type: 'integer', minimum: 0 })),
+      query('sort', expect.objectContaining({ enum: ['createdAt', 'total'] })),
+    ]))
+  }
+})
+
+test('derives OpenAPI list filters and sort enum automatically from Drizzle table and entity select schema', () => {
+  const accounts = pgTable('accounts', {
+    id: text('id').primaryKey(),
+    status: text('status').notNull(),
+    active: boolean('active').notNull(),
+    secretHash: text('secret_hash').notNull(),
+  })
+  const entity = defineEntity('accounts', {
+    table: accounts,
+    schemas: {
+      select: z.object({
+        id: z.string(),
+        status: z.enum(['open', 'closed']),
+        active: z.boolean(),
+      }),
+    },
+  })
+  const doc = compileOpenApi([
+    { httpPath: '/accounts', sourcePath: 'accounts', scopes: [defineScope({ entity })], handlers: { GET: list() } },
+  ], { title: 'Accounts', version: '1.0.0' })
+
+  const params = (doc.paths['/accounts'] as Record<string, any>).get.parameters as { name: string; schema: unknown }[]
+  expect(params).toEqual(expect.arrayContaining([
+    query('status', expect.objectContaining({ enum: ['open', 'closed'] })),
+    query('active', expect.objectContaining({ enum: ['true', 'false'] })),
+    query('sort', expect.objectContaining({ enum: ['id', 'status', 'active'] })),
+  ]))
+  expect(params.map((param) => param.name)).not.toContain('secretHash')
 })

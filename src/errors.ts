@@ -12,7 +12,7 @@ export const errorEnvelopeSchema = z.object({
 })
 
 export type ErrorIssue = NonNullable<z.output<typeof errorEnvelopeSchema>['issues']>[number]
-type HttpErrorOptions = Omit<z.output<typeof errorEnvelopeSchema>, 'error'>
+type HttpErrorOptions = Omit<z.output<typeof errorEnvelopeSchema>, 'error'> & { cause?: unknown }
 
 export class HttpError extends Error {
   readonly issues?: ErrorIssue[]
@@ -21,9 +21,9 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    { message, issues, details }: HttpErrorOptions = {},
+    { message, issues, details, cause }: HttpErrorOptions = {},
   ) {
-    super(message)
+    super(message, cause === undefined ? undefined : { cause })
     this.name = 'HttpError'
     this.issues = issues
     this.details = details
@@ -50,6 +50,10 @@ export function forbidden(message?: string) {
 
 export function notFound(message?: string) {
   return new HttpError(404, 'not_found', { message })
+}
+
+export function conflict(message?: string) {
+  return new HttpError(409, 'conflict', { message })
 }
 
 export function isZodError(error: unknown): error is z.core.$ZodError {
