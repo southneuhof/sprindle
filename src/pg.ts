@@ -116,6 +116,7 @@ function membershipFilter(
 }
 
 export const pgFilter = {
+  custom: <TValue>(schema: z.ZodType<TValue>, where: (value: TValue, field: string) => SQL | undefined): FilterField<TValue> => ({ schema, where }),
   eq: (column: PgColumn, schema?: z.ZodType) => comparisonFilter(eq, column, schema),
   gt: (column: PgColumn, schema?: z.ZodType) => comparisonFilter(gt, column, schema),
   gte: (column: PgColumn, schema?: z.ZodType) => comparisonFilter(gte, column, schema),

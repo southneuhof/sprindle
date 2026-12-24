@@ -8,7 +8,7 @@ import { conflict, HttpError } from '../errors.js'
 import { compileManifest, installSprindle, requestContext, sprindleNotFound, sprindleOnError } from '../hono.js'
 import type { FileRouteManifest, SprindleInstallOptions } from '../hono.js'
 import { authenticated, create, defineRoute, defineScope, deleteRoute, detail, forScope, list, listMetaSchema, listQuery, update } from '../routes.js'
-import type { ResourceOperations, ScopeView } from '../routes.js'
+import type { RequestArgs, ResourceOperations, ScopeView } from '../routes.js'
 
 const name = z.object({ name: z.string() })
 const row = name.extend({ id: z.string() })
@@ -140,11 +140,13 @@ test('uses route input schemas for canonical writes and keeps the write pipeline
   const app = install([
     endpoint('/widgets', { POST: create({
       input,
+      around: (_args, next) => next(),
       response: { status: 201, schema: z.object({ data: result }) },
       run: ({ state }) => ({ id: 'w2', title: state.input.title, ...state.values }),
     }) }, [scope]),
     endpoint('/widgets/:id', { PATCH: update({
       input,
+      around: (_args, next) => next(),
       response: z.object({ data: result }),
       run: ({ state }) => ({ id: state.id, title: state.input.title, ...state.values }),
     }) }, [scope]),
@@ -163,6 +165,47 @@ test('uses route input schemas for canonical writes and keeps the write pipeline
       data: { id, title: 'Updated', actor, region: 'north' },
     })
   }
+})
+
+test('infers canonical write input with spread authorization and around hooks', async () => {
+  const guard = {
+    meta: { permission: 'write-widgets' },
+    async authorize({ identity }: Pick<RequestArgs, 'identity'>) { await identity() },
+  }
+  const transactional = () => ({
+    around: async (_args: unknown, next: () => Promise<Response>) => {
+      const res = await next()
+      res.headers.set('x-transaction', 'complete')
+      return res
+    },
+  })
+  const app = install([
+    endpoint('/widgets', { POST: create({
+      ...guard,
+      ...transactional(),
+      input: z.object({ specFile: z.string().trim().optional() }),
+      run: async ({ state }) => {
+        const file: string | undefined = state.input.specFile
+        return { id: 'w2', name: file ?? 'New' }
+      },
+    }) }, [resource]),
+    endpoint('/widgets/:id', { PATCH: update({
+      ...guard,
+      ...transactional(),
+      input: z.object({ specFile: z.string().trim().optional() }),
+      run: async ({ state }) => {
+        const file: string | undefined = state.input.specFile
+        return { id: state.id, name: file ?? 'Updated' }
+      },
+    }) }, [resource]),
+  ])
+
+  const created = await app.request('/widgets', json('POST', '{"specFile":"  spec.json  "}'))
+  expect(created.headers.get('x-transaction')).toBe('complete')
+  await response(created, 201, { data: { id: 'w2', name: 'spec.json' } })
+  const updated = await app.request('/widgets/w1', json('PATCH', '{}'))
+  expect(updated.headers.get('x-transaction')).toBe('complete')
+  await response(updated, 200, { data: { id: 'w1', name: 'Updated' } })
 })
 
 test('unwinds entered layers, forwards hook failures, and logs redacted errors with the request ID', async () => {

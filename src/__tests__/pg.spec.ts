@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
-import { count, desc, eq, gte, sql, type SQL } from 'drizzle-orm'
+import { count, desc, eq, gt, gte, sql, type SQL } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { bigint, boolean, integer, pgSchema, primaryKey, text } from 'drizzle-orm/pg-core'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { z } from 'zod'
 import { defineEntity } from '../entity.js'
+import { compileOpenApi } from '../openapi.js'
 import { compilePgList, paginatePg, pgAdapter, pgFilter, pgResource } from '../pg.js'
-import { listQuery, readQuery } from '../routes.js'
+import { defineScope, list, listQuery, readQuery } from '../routes.js'
 import type { ResourceOperations } from '../routes.js'
 
 function databaseUrl() {
@@ -152,6 +153,26 @@ describe.skipIf(process.env.SPRINDLE_SKIP_PG === '1')('PostgreSQL resources', ()
       total: 3,
       data: [{ bucket: 'beta', serial: 2, score: 9 }, { bucket: 'beta', serial: 1, score: 5 },
         { bucket: 'alpha', serial: 2, score: 5 }],
+    })
+  })
+
+  test('parses custom filter values for SQL and publishes their query parameter schema', async () => {
+    const rankBand = z.enum(['low', 'high']).transform((band) => band === 'high' ? 10 : 2)
+    const read = {
+      filters: { rankBand: pgFilter.custom(rankBand, (rank) => gt(items.rank, rank)) },
+    }
+    const parse = readQuery(read)
+    expect(parse.safeParse({ rankBand: 'medium' }).success).toBe(false)
+    const plan = compilePgList({ query: parse.parse({ rankBand: 'high' }) }, read)
+    expect(await db.select({ id: items.id }).from(items).where(plan.where)).toEqual([{ id: 4 }])
+
+    const doc = compileOpenApi([
+      { httpPath: '/items', sourcePath: 'items', scopes: [defineScope({ entity, read })], handlers: { GET: list() } },
+    ], { title: 'Items', version: '1' })
+    expect(doc.paths['/items']?.get).toMatchObject({
+      parameters: expect.arrayContaining([
+        { name: 'rankBand', in: 'query', required: false, schema: { type: 'string', enum: ['low', 'high'] } },
+      ]),
     })
   })
 

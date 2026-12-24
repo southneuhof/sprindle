@@ -274,13 +274,17 @@ export const listMetaSchema = z.object({
   total: z.number().int().nonnegative(),
 })
 
+type OperationRun<TScope extends ScopeView, TState extends object, TRun> =
+  (args: RouteArgs<TScope, TState>) => Awaitable<TRun>
 type OperationConfig<TScope extends ScopeView, TState extends object, TRun> =
-  Pipeline<TScope, TState> & RouteMetadata & { run?: (args: RouteArgs<TScope, TState>) => Awaitable<TRun> }
+  Pipeline<TScope, TState> & RouteMetadata & { run?: OperationRun<TScope, TState, TRun> }
 type ResourceConfig<TScope extends ScopeView, TState extends object, TRun, TPublic, TCustom = unknown> =
-  (OperationConfig<TScope, TState, TRun> |
-    (OperationConfig<TScope, TState, TCustom> & Required<Pick<RouteMetadata, 'response'>>)) & {
+  Pipeline<TScope, TState> & RouteMetadata & {
     enrich?: (record: TPublic, args: RouteArgs<TScope, TState>) => Awaitable<TPublic | void>
-  }
+  } & (
+    | { run?: OperationRun<TScope, TState, TRun> }
+    | { run?: OperationRun<TScope, TState, TCustom>; response: NonNullable<RouteMetadata['response']> }
+  )
 type HasParam<TScope extends ScopeView> = { param?: keyof TScope['params'] & string }
 type ListConfig<TScope extends ScopeView, TSchema extends ListSchema | undefined> =
   ResourceConfig<TScope, ListState<ListQuery<NoInfer<TSchema>>>, ListResult<EntityRecord<TScope>>, PublicRecordInput<TScope>[], ListResult> &
