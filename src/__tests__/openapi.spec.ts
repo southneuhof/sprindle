@@ -78,6 +78,33 @@ test('compiles OpenAPI 3.1 contracts for CRUD resources, custom routes, and non-
   expect(plans.post).toMatchObject({ 'x-permission': 'create-plans', operationId: 'createPlan', summary: 'Create a plan', responses: { 201: json({ properties: { data: enriched } }) } })
 })
 
+test('publishes route input schemas for canonical writes', () => {
+  const scope = defineScope({ entity: defineEntity('widgets', {
+    table: {}, schemas: { select: z.object({ id: z.string() }) },
+  }) })
+  const doc = compileOpenApi([
+    { httpPath: '/widgets', sourcePath: 'widgets', scopes: [scope], handlers: {
+      POST: create({ input: z.object({ title: z.string() }), run: () => ({ id: 'w1' }) }),
+    } },
+    { httpPath: '/widgets/:id', sourcePath: 'widget', scopes: [scope], handlers: {
+      PATCH: update({ input: z.object({ published: z.boolean() }), run: ({ state }) => ({ id: state.id }) }),
+    } },
+  ], { title: 'Widgets', version: '1.0.0' })
+
+  for (const [operation, property, type] of [
+    [doc.paths['/widgets']?.post, 'title', 'string'],
+    [doc.paths['/widgets/{id}']?.patch, 'published', 'boolean'],
+  ] as const) {
+    const body = (operation as { requestBody: { required: boolean; content: { 'application/json': { schema: { $ref: string } } } } }).requestBody
+    expect(body.required).toBe(true)
+    const ref = body.content['application/json'].schema.$ref
+    expect(doc.components.schemas[ref.split('/').at(-1)!]).toMatchObject({
+      properties: { [property]: { type } },
+      required: [property],
+    })
+  }
+})
+
 test('emits OpenAPI query parameters from read.filters, read.sort, and readQuery', () => {
   const select = z.object({ id: z.string() })
   const entity = defineEntity('orders', { table: {}, schemas: { select } })

@@ -122,6 +122,43 @@ test('parses and composes write state before action, then runs after hooks from 
     'route after', 'child after', 'parent after'])
 })
 
+test('uses route input schemas for canonical writes and keeps the write pipeline', async () => {
+  const { create, update } = forScope<ScopeView<{}, typeof entity>>()
+  const input = z.object({ title: z.string().trim().min(1) })
+  const result = z.object({ id: z.string(), title: z.string(), actor: z.string(), region: z.string() })
+  const scope = defineScope({
+    entity,
+    before: () => ({ values: { region: 'north' } }),
+    enrich: { schema: row, run: record => ({ ...record, id: record.id.toUpperCase() }) },
+  })
+  const app = install([
+    endpoint('/widgets', { POST: create({
+      input,
+      response: { status: 201, schema: z.object({ data: result }) },
+      run: ({ state }) => ({ id: 'w2', title: state.input.title, ...state.values }),
+    }) }, [scope]),
+    endpoint('/widgets/:id', { PATCH: update({
+      input,
+      response: z.object({ data: result }),
+      run: ({ state }) => ({ id: state.id, title: state.input.title, ...state.values }),
+    }) }, [scope]),
+  ], {
+    dataWrite: ({ operation }) => ({ actor: operation }),
+  })
+
+  for (const [path, method, status, id, actor] of [
+    ['/widgets', 'POST', 201, 'W2', 'create'],
+    ['/widgets/w1', 'PATCH', 200, 'W1', 'update'],
+  ] as const) {
+    const rejected = await app.request(path, json(method))
+    expect(rejected.status).toBe(400)
+    expect(await rejected.json()).toMatchObject({ error: 'validation_error', issues: [{ path: ['title'] }] })
+    await response(app.request(path, json(method, '{"title":"  Updated  "}')), status, {
+      data: { id, title: 'Updated', actor, region: 'north' },
+    })
+  }
+})
+
 test('unwinds entered layers, forwards hook failures, and logs redacted errors with the request ID', async () => {
   const origin = new Error('private action failure')
   const replacement = new Error('private error hook failure')
@@ -336,7 +373,8 @@ test.each([
 })
 
 test('validates list and detail resource routes against their declared response schema', async () => {
-  const enrichedItem = row.extend({ totalUnits: z.number().int() })
+  const { list, detail } = forScope<ScopeView<{}, typeof entity>>()
+  const enrichedItem = row.omit({ name: true }).extend({ totalUnits: z.number().int() })
   const listResponse = z.object({
     data: z.array(enrichedItem),
     meta: listMetaSchema,
@@ -349,7 +387,7 @@ test('validates list and detail resource routes against their declared response 
         response: listResponse,
         async run() {
           return {
-            data: [{ ...storedWidget, totalUnits: 7 }],
+            data: [{ id: 'w1', totalUnits: 7 }],
             total: 1,
             context: { grandTotal: 7 },
           }
@@ -360,19 +398,19 @@ test('validates list and detail resource routes against their declared response 
       GET: detail({
         response: detailResponse,
         async run({ state }) {
-          return state.id === 'w1' ? { ...storedWidget, totalUnits: 7 } : { ...storedWidget }
+          return state.id === 'w1' ? { id: 'w1', totalUnits: 7 } : { id: state.id }
         },
       }),
     }, [resource]),
   ])
 
   await response(app.request('/widgets/list'), 200, {
-    data: [{ id: 'w1', name: 'Widget', totalUnits: 7 }],
+    data: [{ id: 'w1', totalUnits: 7 }],
     meta: { page: 1, pageSize: 10, total: 1 },
     context: { grandTotal: 7 },
   })
   await response(app.request('/widgets/detail/w1'), 200, {
-    data: { id: 'w1', name: 'Widget', totalUnits: 7 },
+    data: { id: 'w1', totalUnits: 7 },
   })
   await response(app.request('/widgets/detail/missing-field'), 500, { error: 'internal_error' })
 })

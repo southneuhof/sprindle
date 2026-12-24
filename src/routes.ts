@@ -276,20 +276,24 @@ export const listMetaSchema = z.object({
 
 type OperationConfig<TScope extends ScopeView, TState extends object, TRun> =
   Pipeline<TScope, TState> & RouteMetadata & { run?: (args: RouteArgs<TScope, TState>) => Awaitable<TRun> }
-type ResourceConfig<TScope extends ScopeView, TState extends object, TRun, TPublic> =
-  OperationConfig<TScope, TState, TRun> & {
+type ResourceConfig<TScope extends ScopeView, TState extends object, TRun, TPublic, TCustom = unknown> =
+  (OperationConfig<TScope, TState, TRun> |
+    (OperationConfig<TScope, TState, TCustom> & Required<Pick<RouteMetadata, 'response'>>)) & {
     enrich?: (record: TPublic, args: RouteArgs<TScope, TState>) => Awaitable<TPublic | void>
   }
 type HasParam<TScope extends ScopeView> = { param?: keyof TScope['params'] & string }
 type ListConfig<TScope extends ScopeView, TSchema extends ListSchema | undefined> =
-  ResourceConfig<TScope, ListState<ListQuery<NoInfer<TSchema>>>, ListResult<EntityRecord<TScope>>, PublicRecordInput<TScope>[]> &
+  ResourceConfig<TScope, ListState<ListQuery<NoInfer<TSchema>>>, ListResult<EntityRecord<TScope>>, PublicRecordInput<TScope>[], ListResult> &
   { query?: TSchema | ListPolicy }
 type DetailConfig<TScope extends ScopeView> =
   ResourceConfig<TScope, DetailState, EntityRecord<TScope> | null | undefined, PublicRecordInput<TScope>> & HasParam<TScope>
-type CreateConfig<TScope extends ScopeView> =
-  ResourceConfig<TScope, CreateState<EntityCreateOutput<TScope['entity']>>, EntityRecord<TScope>, PublicRecordInput<TScope>>
-type UpdateConfig<TScope extends ScopeView> =
-  ResourceConfig<TScope, UpdateState<EntityUpdateOutput<TScope['entity']>>, EntityRecord<TScope> | null | undefined, PublicRecordInput<TScope>> & HasParam<TScope>
+type WriteInput<TInput, TFallback> = TInput extends z.ZodType ? z.output<TInput> : TFallback
+type CreateConfig<TScope extends ScopeView, TInput extends Schema> =
+  ResourceConfig<TScope, CreateState<WriteInput<NoInfer<TInput>, EntityCreateOutput<TScope['entity']>>>, EntityRecord<TScope>, PublicRecordInput<TScope>> &
+  { input?: TInput }
+type UpdateConfig<TScope extends ScopeView, TInput extends Schema> =
+  ResourceConfig<TScope, UpdateState<WriteInput<NoInfer<TInput>, EntityUpdateOutput<TScope['entity']>>>, EntityRecord<TScope> | null | undefined, PublicRecordInput<TScope>> &
+  HasParam<TScope> & { input?: TInput }
 type DeleteConfig<TScope extends ScopeView> = OperationConfig<TScope, DeleteState, boolean | void> & HasParam<TScope>
 
 const makeRoute = <TKind extends RouteKind>(kind: TKind, config: object): FileRouteDefinition<TKind> => ({ [ROUTE]: true as const, kind, config }) as FileRouteDefinition<TKind>
@@ -310,10 +314,10 @@ export function list<TScope extends ScopeView = ScopeView, TSchema extends ListS
 export function detail<TScope extends ScopeView = ScopeView>(config: DetailConfig<TScope> = {}): FileRouteDefinition<'detail'> {
   return makeRoute('detail', config)
 }
-export function create<TScope extends ScopeView = ScopeView>(config: CreateConfig<TScope> = {}): FileRouteDefinition<'create'> {
+export function create<TScope extends ScopeView = ScopeView, TInput extends Schema = undefined>(config: CreateConfig<TScope, TInput> = {}): FileRouteDefinition<'create'> {
   return makeRoute('create', config)
 }
-export function update<TScope extends ScopeView = ScopeView>(config: UpdateConfig<TScope> = {}): FileRouteDefinition<'update'> {
+export function update<TScope extends ScopeView = ScopeView, TInput extends Schema = undefined>(config: UpdateConfig<TScope, TInput> = {}): FileRouteDefinition<'update'> {
   return makeRoute('update', config)
 }
 export function deleteRoute<TScope extends ScopeView = ScopeView>(config: DeleteConfig<TScope> = {}): FileRouteDefinition<'delete'> {
@@ -335,8 +339,8 @@ interface ScopedConstructors<TScope extends ScopeView> {
   ) => ReturnType<typeof defineScope<TScope, TContext, TEntity, TSchema, TIdentity, TQuery>>
   list: <TSchema extends ListSchema | undefined = undefined>(config?: ListConfig<TScope, TSchema>) => FileRouteDefinition<'list'>
   detail: typeof detail<TScope>
-  create: typeof create<TScope>
-  update: typeof update<TScope>
+  create: <TInput extends Schema = undefined>(config?: CreateConfig<TScope, TInput>) => FileRouteDefinition<'create'>
+  update: <TInput extends Schema = undefined>(config?: UpdateConfig<TScope, TInput>) => FileRouteDefinition<'update'>
   deleteRoute: typeof deleteRoute<TScope>
 }
 
@@ -359,9 +363,10 @@ export type RuntimeScopeConfig = RuntimePipeline &
 
 export type RuntimeRoute =
   | { kind: 'route'; config: CustomConfig<RuntimeScope, object, unknown, Schema, Schema> }
-  | { kind: 'list'; config: ResourceConfig<RuntimeScope, object, ListResult, unknown[]> & { query?: ListSchema | ListPolicy } }
-  | { kind: 'create'; config: ResourceConfig<RuntimeScope, object, unknown, unknown> }
-  | { kind: 'detail' | 'update'; config: ResourceConfig<RuntimeScope, object, unknown, unknown> & HasParam<RuntimeScope> }
+  | { kind: 'list'; config: ResourceConfig<RuntimeScope, object, ListResult, unknown[], ListResult> & { query?: ListSchema | ListPolicy } }
+  | { kind: 'create'; config: ResourceConfig<RuntimeScope, object, unknown, unknown> & { input?: Schema } }
+  | { kind: 'update'; config: ResourceConfig<RuntimeScope, object, unknown, unknown> & HasParam<RuntimeScope> & { input?: Schema } }
+  | { kind: 'detail'; config: ResourceConfig<RuntimeScope, object, unknown, unknown> & HasParam<RuntimeScope> }
   | { kind: 'delete'; config: OperationConfig<RuntimeScope, object, boolean | void> & HasParam<RuntimeScope> }
 
 export function isScopeDefinition(value: unknown): value is { config: RuntimeScopeConfig } {

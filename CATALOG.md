@@ -8,28 +8,28 @@ Generated from the public package exports. Run `pnpm run catalog:generate` to up
 
 ### Functions and values
 
-- `authenticated` `()` ([src/routes.ts#L347](src/routes.ts#L347))
-- `compileManifest` `(manifest: FileRouteManifest)` ([src/manifest.ts#L85](src/manifest.ts#L85))
+- `authenticated` `()` ([src/routes.ts#L351](src/routes.ts#L351))
+- `compileManifest` `(manifest: FileRouteManifest)` ([src/manifest.ts#L86](src/manifest.ts#L86))
 - `compileOpenApi` `(manifest: FileRouteManifest, info: OpenApiInfo)` ([src/openapi.ts#L69](src/openapi.ts#L69))
 - `conflict` `(message?: string)` ([src/errors.ts#L55](src/errors.ts#L55))
-- `create` `(config: CreateConfig<TScope> = {})` ([src/routes.ts#L313](src/routes.ts#L313))
-- `defineRoute` `(config: CustomConfig<TScope, TState, TO…)` ([src/routes.ts#L297](src/routes.ts#L297))
+- `create` `(config: CreateConfig<TScope, TInput> =…)` ([src/routes.ts#L317](src/routes.ts#L317))
+- `defineRoute` `(config: CustomConfig<TScope, TState, TO…)` ([src/routes.ts#L301](src/routes.ts#L301))
 - `defineScope` `(config: ScopeConfig<TParent, TContext,…)` ([src/routes.ts#L199](src/routes.ts#L199))
-- `deleteRoute` `(config: DeleteConfig<TScope> = {})` ([src/routes.ts#L319](src/routes.ts#L319))
-- `detail` `(config: DetailConfig<TScope> = {})` ([src/routes.ts#L310](src/routes.ts#L310))
+- `deleteRoute` `(config: DeleteConfig<TScope> = {})` ([src/routes.ts#L323](src/routes.ts#L323))
+- `detail` `(config: DetailConfig<TScope> = {})` ([src/routes.ts#L314](src/routes.ts#L314))
 - `errorEnvelopeSchema` ([src/errors.ts#L3](src/errors.ts#L3))
 - `forbidden` `(message?: string)` ([src/errors.ts#L47](src/errors.ts#L47))
-- `forScope` `()` ([src/routes.ts#L343](src/routes.ts#L343))
+- `forScope` `()` ([src/routes.ts#L347](src/routes.ts#L347))
 - `HttpError` ([src/errors.ts#L17](src/errors.ts#L17))
 - `isHttpError` `(value: unknown)` ([src/errors.ts#L33](src/errors.ts#L33))
 - `isZodError` `(error: unknown)` ([src/errors.ts#L59](src/errors.ts#L59))
-- `list` `(config: ListConfig<TScope, TSchema> = {})` ([src/routes.ts#L307](src/routes.ts#L307))
+- `list` `(config: ListConfig<TScope, TSchema> = {})` ([src/routes.ts#L311](src/routes.ts#L311))
 - `listMetaSchema` ([src/routes.ts#L271](src/routes.ts#L271))
 - `listQuery` `(extra?: TExtra)` ([src/routes.ts#L115](src/routes.ts#L115))
 - `notFound` `(message?: string)` ([src/errors.ts#L51](src/errors.ts#L51))
-- `readQuery` `(read: Pick<ScopeReadConfig, 'filters' |…)` ([src/routes.ts#L426](src/routes.ts#L426))
+- `readQuery` `(read: Pick<ScopeReadConfig, 'filters' |…)` ([src/routes.ts#L431](src/routes.ts#L431))
 - `unauthorized` `(message?: string)` ([src/errors.ts#L43](src/errors.ts#L43))
-- `update` `(config: UpdateConfig<TScope> = {})` ([src/routes.ts#L316](src/routes.ts#L316))
+- `update` `(config: UpdateConfig<TScope, TInput> =…)` ([src/routes.ts#L320](src/routes.ts#L320))
 - `validationError` `(messageOrIssues: string | ErrorIssue[])` ([src/errors.ts#L37](src/errors.ts#L37))
 - `zodErrorIssues` `(error: z.core.$ZodError)` ([src/errors.ts#L63](src/errors.ts#L63))
 
@@ -76,7 +76,7 @@ Generated from the public package exports. Run `pnpm run catalog:generate` to up
 
 ### Functions and values
 
-- `compileManifest` `(manifest: FileRouteManifest)` ([src/manifest.ts#L85](src/manifest.ts#L85))
+- `compileManifest` `(manifest: FileRouteManifest)` ([src/manifest.ts#L86](src/manifest.ts#L86))
 - `consoleLogger` ([src/hono.ts#L20](src/hono.ts#L20))
 - `installSprindle` `(app: TApp, manifest: FileRouteManifest, options: SprindleInstallOptions = {})` ([src/hono.ts#L35](src/hono.ts#L35))
 - `requestContext` `()` ([src/hono.ts#L352](src/hono.ts#L352))

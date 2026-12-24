@@ -34,18 +34,19 @@ interface PathGroup {
   sourcePath: string
 }
 
-const resourceDescriptors: Record<Exclude<RuntimeRoute['kind'], 'route'>, { method: HttpMethod; hasParam?: true; write?: 'create' | 'update' }> = {
+const resourceDescriptors: Record<Exclude<RuntimeRoute['kind'], 'route'>, { method: HttpMethod; hasParam?: true }> = {
   list: { method: 'GET' },
   detail: { method: 'GET', hasParam: true },
-  create: { method: 'POST', write: 'create' },
-  update: { method: 'PATCH', hasParam: true, write: 'update' },
+  create: { method: 'POST' },
+  update: { method: 'PATCH', hasParam: true },
   delete: { method: 'DELETE', hasParam: true },
 }
 
-export function writeContract({ kind }: RuntimeRoute, resource?: Resource) {
-  if (kind === 'route') return undefined
-  const operation = resourceDescriptors[kind].write
-  return operation ? { operation, input: resource?.entity.schemas[operation] } : undefined
+export function writeContract(route: RuntimeRoute, resource?: Resource) {
+  const { kind, config } = route
+  if (kind === 'create' || kind === 'update') {
+    return { operation: kind, input: config.input ?? resource?.entity.schemas[kind] }
+  }
 }
 
 export function recordSchema(resource: Resource) {
@@ -105,7 +106,8 @@ export function compileManifest(manifest: FileRouteManifest) {
         const descriptor = resourceDescriptors[route.kind]
         if (descriptor.method !== method) throw new Error(`${sourcePath}: ${route.kind} cannot be exported as ${method}.`)
         if (!resource) throw new Error(`${sourcePath}: ${route.kind} needs an entity scope.`)
-        if (descriptor.write && !resource.entity.schemas[descriptor.write]) {
+        const write = writeContract(route, resource)
+        if (write && !write.input) {
           throw new Error(`${sourcePath}: ${route.kind} needs a write schema for "${resource.entity.name}".`)
         }
         if (descriptor.hasParam) {
