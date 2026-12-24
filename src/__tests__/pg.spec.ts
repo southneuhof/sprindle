@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
-import { count, desc, eq, gte, sql } from 'drizzle-orm'
+import { count, desc, eq, gte, sql, type SQL } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { bigint, boolean, integer, pgSchema, primaryKey, text } from 'drizzle-orm/pg-core'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
@@ -35,7 +35,7 @@ const parts = schema.table('parts', {
 const schemas = { create: z.object({}), update: z.object({}), select: z.object({}) }
 const entity = defineEntity('items', { table: items, schemas })
 const query = listQuery()
-const request = (filters: Record<string, string> = {}, where: readonly unknown[] = []) => ({
+const request = (filters: Record<string, string> = {}, where: readonly SQL[] = []) => ({
   query: query.parse(filters), where,
 })
 const ids = z.array(z.object({ id: z.number() })).transform((records) => records.map(({ id }) => id))

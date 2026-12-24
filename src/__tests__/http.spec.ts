@@ -1,3 +1,5 @@
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { Hono } from 'hono'
 import { expect, test, vi } from 'vitest'
 import { z } from 'zod'
@@ -85,6 +87,7 @@ test.each(['throw', 'reject'])('memoizes a failed identity resolution (%s)', asy
 
 test('parses and composes write state before action, then runs after hooks from route to parent', async () => {
   const events: string[] = []
+  const dialect = new PgDialect()
   const tracked = defineEntity('tracked', {
     table: {},
     schemas: {
@@ -99,24 +102,27 @@ test('parses and composes write state before action, then runs after hooks from 
   const parent = defineScope({
     entity: tracked,
     authorize() { events.push('authorize') },
-    before() { events.push('parent before'); return { where: 'tenant', values: { owner: 'north' } } },
+    before() { events.push('parent before'); return { where: sql`tenant = 'north'`, values: { owner: 'north' } } },
     after() { events.push('parent after') },
   })
   const child = defineScope({
-    before() { events.push('child before'); return { where: ['active'], values: { published: true } } },
+    before() { events.push('child before'); return { where: [sql`active = true`] as const, values: { published: true } } },
     after() { events.push('child after') },
   })
   const app = install([endpoint('/widgets/:id', {
     PATCH: update({
       validate() { events.push('validate') },
-      run({ state }) { events.push('action'); return state },
+      run({ state }) {
+        events.push('action')
+        return { ...state, where: state.where.map((condition) => dialect.sqlToQuery(condition).sql) }
+      },
       after() { events.push('route after') },
     }),
   }, [parent, child])], {
     dataWrite() { events.push('dataWrite'); return { origin: 'server', owner: 'default' } },
   })
   await response(app.request('/widgets/w1', json('PATCH')), 200, {
-    data: { id: 'w1', input: { name: 'NEW' }, values: { origin: 'server', owner: 'north', published: true }, where: ['tenant', 'active'] },
+    data: { id: 'w1', input: { name: 'NEW' }, values: { origin: 'server', owner: 'north', published: true }, where: ["tenant = 'north'", 'active = true'] },
   })
   expect(events).toEqual(['authorize', 'parse', 'dataWrite', 'parent before', 'child before', 'validate', 'action',
     'route after', 'child after', 'parent after'])

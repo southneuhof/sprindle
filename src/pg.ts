@@ -145,7 +145,7 @@ function tableMetadata(table?: PgTable) {
 }
 
 export function compilePgList<TTable = unknown, TQuery extends ParsedListQuery = ParsedListQuery>(
-  input: { query: TQuery; where?: readonly unknown[] },
+  input: { query: TQuery; where?: readonly SQL[] },
   options: ScopeReadConfig<TTable, TQuery> & { table?: PgTable } = {},
 ): CompiledPgList {
   const { query, where = [] } = input
@@ -173,7 +173,7 @@ export function compilePgList<TTable = unknown, TQuery extends ParsedListQuery =
 
   if (search !== undefined && searchable.length === 0) throw validationError([{ path: ['search'], message: 'Search is not supported.' }])
   const searchWhere = search === undefined ? undefined : or(...searchable.map((column) => ilike(sql`${column}::text`, `%${escapeLike(search)}%`)))
-  const predicate = and(listWhere, ...filters, searchWhere, ...where as readonly (SQL | undefined)[])
+  const predicate = and(listWhere, ...filters, searchWhere, ...where)
 
   const custom = options.orderBy?.(query)
   const sortTarget = sort === undefined
@@ -204,13 +204,13 @@ export function pgResource(db: PgDb | (() => PgDb), entity: Entity, read: ScopeR
   const { primary } = tableMetadata(table)
   const [key] = primary
 
-  const keyWhere = (id: string, where: readonly unknown[]) => {
+  const keyWhere = (id: string, where: readonly SQL[]) => {
     if (!read.keyWhere && (!key || primary.length !== 1)) throw new Error(`"${entity.name}" needs a keyWhere function.`)
-    return and(read.keyWhere ? read.keyWhere(id) : columnPredicate(key, 'id', id), ...where as readonly (SQL | undefined)[])
+    return and(read.keyWhere ? read.keyWhere(id) : columnPredicate(key, 'id', id), ...where)
   }
 
   return {
-    async list({ query, where }: { query: ParsedListQuery; where: readonly unknown[] }) {
+    async list({ query, where }: { query: ParsedListQuery; where: readonly SQL[] }) {
       const plan = compilePgList({ query, where }, { ...read, table })
       return paginatePg(getDb, async (connection) => {
         const data = await connection.select().from(table).where(plan.where).orderBy(...plan.orderBy).limit(plan.limit).offset(plan.offset)

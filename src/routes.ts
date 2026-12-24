@@ -76,8 +76,8 @@ export type RouteArgs<TScope extends ScopeView = ScopeView, TState extends objec
 
 export type ValidationIssue = string | ErrorIssue
 export type BeforePatch<TState> = (
-  Required<TState> extends { where: unknown[] }
-    ? Omit<Partial<TState>, 'where'> & { where?: unknown }
+  Required<TState> extends { where: readonly SQL[] }
+    ? Omit<Partial<TState>, 'where'> & { where?: SQL | readonly SQL[] | undefined }
     : Partial<TState>
 ) | void
 
@@ -119,8 +119,8 @@ export function listQuery<TExtra extends z.ZodRawShape = {}>(extra?: TExtra) {
 export const listQuerySchema = listQuery()
 export type ParsedListQuery = z.output<z.ZodObject<typeof baseListQueryShape>> & Record<string, unknown>
 
-export type ListState<TQuery = ParsedListQuery> = { query: TQuery; where: unknown[] }
-export type DetailState = { id: string; where: unknown[] }
+export type ListState<TQuery = ParsedListQuery> = { query: TQuery; where: SQL[] }
+export type DetailState = { id: string; where: SQL[] }
 export type CreateState<TInput> = { input: TInput; values: Record<string, unknown> }
 export type UpdateState<TInput> = DetailState & CreateState<TInput>
 export type DeleteState = DetailState
@@ -138,11 +138,11 @@ export interface ScopeReadConfig<_TTable = unknown, TQuery = ParsedListQuery> {
 }
 
 type ListResult<TRecord = unknown> = { data: TRecord[]; total: number; context?: Record<string, unknown> }
-type ResourceTarget = { id: string; where: readonly unknown[] }
+type ResourceTarget = { id: string; where: readonly SQL[] }
 type ResourceWrite = CreateState<Record<string, unknown>>
 
 export interface ResourceOperations {
-  list(args: { query: Record<string, unknown>; where: readonly unknown[] }): Promise<ListResult>
+  list(args: { query: Record<string, unknown>; where: readonly SQL[] }): Promise<ListResult>
   detail(args: ResourceTarget): Promise<unknown | null>
   create(args: ResourceWrite): Promise<unknown>
   update(args: ResourceTarget & ResourceWrite): Promise<unknown | null>
